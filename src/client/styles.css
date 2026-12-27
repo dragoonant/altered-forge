@@ -783,7 +783,8 @@ button {
   pointer-events: none;
 }
 .af-card--hand { width: 92px; height: 112px; touch-action: none; }
-.af-card--board { height: min(116px, calc(100% - 2px)); width: auto; aspect-ratio: 82 / 104; min-width: 72px; }
+.af-card--board { width: 88px; height: 110px; }
+.af-exp-cards .af-card--board { max-height: calc(100% - 2px); }
 .af-card--mini { width: 58px; height: 48px; }
 .af-card--picker { width: 128px; height: 168px; cursor: pointer; }
 

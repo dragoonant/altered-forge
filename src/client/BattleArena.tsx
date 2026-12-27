@@ -65,6 +65,15 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const [drag, setDrag] = useState<DragState | null>(null);
   const [logOpen, setLogOpen] = useState(false);
   const [pileViewer, setPileViewer] = useState<{ title: string; cards: CardInstance[]; sorted?: boolean } | null>(null);
+  const [discountPrompt, setDiscountPrompt] = useState<{
+    card: CardInstance;
+    from: 'hand' | 'reserve';
+    exp?: ExpeditionKind;
+    useScout: boolean;
+    fullCost: number;
+    discCost: number;
+    candidates: CardInstance[];
+  } | null>(null);
   const [toast, setToast] = useState<{ msg: string; expiresAt: number } | null>(null);
   const [scoutToggle, setScoutToggle] = useState(false);
 
@@ -214,12 +223,23 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         else return; // must drop into Hero or Companion Expedition
       }
 
-      // Check Paint Prison discount if normal cost > ready mana
-      const ready = query.countReadyMana(state, 0);
-      let discardReserveForDiscountUid: string | undefined;
-      if (cost > ready && spec.optionalReserveDiscardDiscount) {
-        const alt = p0.reserve.find((r) => r.uid !== card.uid);
-        if (alt) discardReserveForDiscountUid = alt.uid;
+      // Paint Prison optional Reserve discard discount prompt (Audit #14: let player choose which Reserve card or pay full!)
+      const discCandidates = spec.optionalReserveDiscardDiscount
+        ? p0.reserve.filter((r) => r.uid !== card.uid)
+        : [];
+      if (discCandidates.length > 0 && spec.optionalReserveDiscardDiscount) {
+        const discCost = query.effectiveCost(state, 0, card, from, useScout, true);
+        setDiscountPrompt({
+          card,
+          from,
+          exp,
+          useScout,
+          fullCost: cost,
+          discCost,
+          candidates: discCandidates,
+        });
+        setScoutToggle(false);
+        return;
       }
 
       onDispatch({
@@ -229,7 +249,6 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         from,
         expedition: exp,
         useScout,
-        discardReserveForDiscountUid,
       });
       setScoutToggle(false);
     };
@@ -770,6 +789,71 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           onShowZoom={onShowZoom}
           onHideZoom={onHideZoom}
         />
+      )}
+
+      {/* Paint Prison Optional Reserve-Discard Cost Discount Modal */}
+      {discountPrompt && (
+        <div className="af-modal-backdrop" onClick={() => setDiscountPrompt(null)}>
+          <div className="af-modal af-modal--wide" onClick={(e) => e.stopPropagation()}>
+            <div className="af-modal-header">
+              <div>
+                <div className="af-modal-kicker">OPTIONAL COST DISCOUNT</div>
+                <h2 className="af-modal-title">{CARD_BY_ID[discountPrompt.card.cardId]?.name}</h2>
+                <p className="af-modal-sub">
+                  Discard a card from your Reserve to cast for {discountPrompt.discCost} Mana, or pay the full {discountPrompt.fullCost} Mana.
+                </p>
+              </div>
+              <button type="button" className="af-btn af-btn--ghost" onClick={() => setDiscountPrompt(null)}>
+                Cancel
+              </button>
+            </div>
+            <div className="af-picker-grid">
+              {discountPrompt.candidates.map((rc) => (
+                <CardFace
+                  key={rc.uid}
+                  cardId={rc.cardId}
+                  inst={rc}
+                  size="picker"
+                  onShowZoom={onShowZoom}
+                  onHideZoom={onHideZoom}
+                  onClick={() => {
+                    onDispatch({
+                      type: 'PLAY_CARD',
+                      seat: 0,
+                      uid: discountPrompt.card.uid,
+                      from: discountPrompt.from,
+                      expedition: discountPrompt.exp,
+                      useScout: discountPrompt.useScout,
+                      discardReserveForDiscountUid: rc.uid,
+                    });
+                    setDiscountPrompt(null);
+                  }}
+                />
+              ))}
+            </div>
+            <div className="af-modal-footer">
+              <span className="af-modal-count">Ready Mana: {readyMana0}</span>
+              <button
+                type="button"
+                className="af-btn af-btn--gold"
+                disabled={discountPrompt.fullCost > readyMana0}
+                onClick={() => {
+                  onDispatch({
+                    type: 'PLAY_CARD',
+                    seat: 0,
+                    uid: discountPrompt.card.uid,
+                    from: discountPrompt.from,
+                    expedition: discountPrompt.exp,
+                    useScout: discountPrompt.useScout,
+                  });
+                  setDiscountPrompt(null);
+                }}
+              >
+                Pay Full Cost ({discountPrompt.fullCost} Mana)
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Open-Information Pile Viewer Modal (Rule 30 & Rule 33) */}

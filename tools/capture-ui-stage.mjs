@@ -76,6 +76,16 @@ try {
     }
   }
   await page.screenshot({ path: path.join(outDir, `${stage}-battle-desktop.png`) });
+
+  // Also capture CardZoom hover & Deck Builder for Stage 2+ showcase
+  await page.locator('.af-hand-tray .af-card').first().hover();
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: path.join(outDir, `${stage}-card-zoom.png`) });
+
+  await page.goto(baseUrl, { waitUntil: 'networkidle' });
+  await page.getByTestId('mode-builder-btn').click();
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: path.join(outDir, `${stage}-deck-builder.png`) });
   await ctx.close();
 
   // 2. Portrait Phone 390x844

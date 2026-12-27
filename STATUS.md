@@ -1,16 +1,14 @@
-# Altered Forge — Status
+# Altered Forge — Milestone Status
 
-**Last updated:** 2026-12-26
-**Current Milestone:** M3.5 & M4 (Independent Rules Audit + AI Benchmark Ladder)
-
-## Milestone Tracker
-- [x] **M0:** Scaffold, `.gitignore`, authority docs, specs
-- [x] **M1:** Card DB import (270 unique cards across CORE/ALIZE/BISE), 6 Official Starters + 12 Meta Decks (18 decks, all 18 Heroes), `validate-data`, `audit-cards` (0 FAILs, 0 defects)
-- [x] **M2:** Pure engine, 22 Vitest tests (rules + all 18 Heroes + 246-card play sweep), 25/25 `sim-invariants` (0 leaks, 0 conservation errors)
-- [x] **M3:** First playable Cartographer's Tumult Atlas UI, drag-to-play, Rule 40 FIFO FX + target arrows, `af-save`, 8/8 gates passing
-- [ ] **M3.5:** Independent read-only rules & card audit
-- [ ] **M4:** Easy / Normal / Hard AI + `ai-bench`
-- [ ] **M5:** Card art + Tumult Atlas playmat
-- [ ] **M6:** Multi-take SFX + Day-cycle music (`sounds.html`, not verified by ear)
-- [ ] **M7:** 7-Lesson Tutorial Dojo, Deck Builder, 3-Round Rediscovery Cup
-- [ ] **M8:** Full gate, multi-viewport E2E, GitHub Pages deploy, KB update
+| Milestone | Status | Summary |
+|---|---|---|
+| M0 | Done | Scaffold, `PLAN.md` (D1–D8), IP posture (`NOTICE.md`, `docs/rights.md`, `docs/takedown.md`), `docs/presentation-concept.md` (*Cartographer's Tumult Atlas*), `docs/spec/` architecture & rules core, official EN card JSONs (`CORE`/`ALIZE`/`BISE`) + Altered CR 5.0 downloaded into gitignored `docs/sources/`. |
+| M1 | Done | `cards.generated.ts` (270 cards: 18 Heroes + 6 Tokens + 246 deck cards), `decks.generated.ts` (18 decks: 6 official Starters + 12 Meta Decks), `effects.ts` (270/270 declarative specs), `validate-data` OK (0 defects), `audit-cards` OK (270/270, 0 FAILs). |
+| M2 | Done | Pure plain-JSON deterministic engine (`rng.ts`, `query.ts`, `effects.ts`, `engine.ts`), `sim-invariants` 20/20 clean (0 leaks, 0 conservation errors), Vitest rules & full 246-card play sweep passing. |
+| M3 | Done | *Cartographer's Tumult Atlas* React/Vite client (Rules 8, 21–24, 28–36, 39, 40): drag-to-play, hover/hold `CardZoom` + glossary, visual pickers with Peek, Rule 22 `af-save` autosave/Continue, Rule 40 FIFO Effect Spotlight + SVG arrows + Recap Pills, real `<img>` playmat. |
+| M3.5 | Done | Independent read-only Altered TCG rules audit completed; all 15 P0/P1/P2 findings fixed (Tech Lab / Lyra Contortionist Night cleanup, dual Mighty Jinn continuation queue, Eternal+Asleep+Anchored Rest, Asleep non-zero afternoon stats, additive Tough X + multi-target tax, Gear Rest, `onDusk` ordering, `view()` seed masking, Paint Prison reserve-discard picker) + regression tests passing. |
+| M4 | Done | Mirrored-pair AI benchmark passes: Normal vs Random `95.0%` (19W–1L), Hard vs Easy `85.0%` (17W–3L), Hard vs Normal `68.8%` (11W–5L), `capped=0`. |
+| M5 | Done | 2K painted *Cartographer's Tumult Atlas* playmat + all 213 unique bespoke card illustrations rendered via local `FLUX.2 klein` (271/271 manifest assets verified by `check-art.mjs`), visually audited across 14 labeled 4×4 contact sheets (0 defects); local GPU studio & ComfyUI cleanly stopped (Rule 17). |
+| M6 | Done | ElevenLabs REST generator produced 31 multi-take SFX (14 families, `-18 LUFS` mono) + 5 Day-cycle orchestral music tracks (`-16 LUFS` stereo), wired with content hashes into `src/audio/audio.ts` (*not verified by ear* — auditionable on `sounds.html`). |
+| M7 | Done | 7-Lesson Guided Tutorial Dojo (Card Anatomy + interactive Board Tour + 6 live scenarios with Weiss-Forge-style floating `TutorialCoach`, step dots, pulsing highlights & `Key Takeaway`), mono-faction 39+1 Deck Builder, 3-Round Rediscovery Cup, and 6/6 Playwright E2E across 5 viewports + all 18 decks. |
+| M8 | Done | Visual Stage 1 & Stage 2 UI gallery verified, final 8/8 gate + 6/6 E2E + privacy scan clean, live on GitHub Pages (`https://dragoonant.github.io/altered-forge/`), `HANDOFF.md` written, and `tabletop-kb` living entry updated. |
