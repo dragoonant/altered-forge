@@ -1,44 +1,75 @@
 #!/usr/bin/env node
 /**
- * Prompt linter for Altered Forge (card-games.md §7 & Rule 23).
- * Refuses to proceed if any prompt contains banned words or text-magnet nouns.
+ * Prompt Linter for Altered Forge (Rule 23 + Rule 41 Diversity Gate).
+ * Fails if any prompt contains banned Rule 23 / text-magnet words OR if any
+ * 6-word clause repeats across more than 3 cards (preventing faction-backdrop cloning!).
  */
 import fs from 'node:fs';
 import path from 'node:path';
 
-const planPath = path.resolve('art/audition/gemini/sheets-plan.json');
-if (!fs.existsSync(planPath)) {
-  console.error('Missing art/audition/gemini/sheets-plan.json — run plan-gemini-sheets.mjs first.');
-  process.exit(1);
-}
+const ROOT = process.cwd();
+const PLAN_PATH = path.join(ROOT, 'art', 'audition', 'gemini', 'sheets-plan.json');
+const plan = JSON.parse(fs.readFileSync(PLAN_PATH, 'utf8'));
 
-const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
-// Text-magnet nouns and franchise words forbidden in image prompts
-const BANNED_RX = [
-  /\b(sign|banner|logo|emblem|magazine|poster|newspaper|title|watermark|caption|subtitle)\b/i,
-  /\b(equinox|disney|pixar|ghibli|marvel|pokemon|bandai|wizards)\b/i,
-  /\b(cute|kawaii|toy|cartoony|stubby|tiny legs|nendoroid)\b/i,
+const BANNED_PATTERNS = [
+  /\bchibi\b/i,
+  /\bsuper-?deformed\b/i,
+  /\bfunko\b/i,
+  /\bbobblehead\b/i,
+  /\bnendoroid\b/i,
+  /\bvinyl\s+toy\b/i,
+  /\btoy-?like\b/i,
+  /\bcartoon\b/i,
+  /\bplastic\b/i,
+  /\bcute\b/i,
+  /\bplush\b/i,
+  /\btext\b/i,
+  /\blettering\b/i,
+  /\bwatermark\b/i,
+  /\bsignature\b/i,
+  /\blogo\b/i,
+  /\bcaption\b/i,
+  /\bposter\b/i,
+  /\bbook\b/i,
+  /\bscroll\b/i,
+  /\bsignpost\b/i,
+  /\bbanner\b/i,
 ];
 
-let fails = 0;
-for (const sh of plan.sheets) {
-  for (const c of sh.cards) {
-    if (c.subject.length > 850) {
-      console.error(`LINT FAIL [${c.slug}]: prompt too long (${c.subject.length} chars)`);
-      fails++;
+const errors = [];
+const ngramCounts = new Map();
+const allCards = plan.sheets.flatMap((s) => s.cards);
+
+for (const c of allCards) {
+  for (const re of BANNED_PATTERNS) {
+    if (re.test(c.subject)) {
+      errors.push(`[Rule 23/Text] ${c.slug} matched ${re}: "${c.subject}"`);
     }
-    for (const rx of BANNED_RX) {
-      const m = c.subject.match(rx);
-      if (m) {
-        console.error(`LINT FAIL [${c.slug}]: matched forbidden token "${m[0]}"`);
-        fails++;
-      }
-    }
+  }
+  const words = c.subject
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const seenInCard = new Set();
+  for (let i = 0; i <= words.length - 6; i++) {
+    const gram = words.slice(i, i + 6).join(' ');
+    if (seenInCard.has(gram)) continue;
+    seenInCard.add(gram);
+    ngramCounts.set(gram, (ngramCounts.get(gram) || 0) + 1);
   }
 }
 
-if (fails > 0) {
-  console.error(`lint-prompts: ${fails} FAIL(s)`);
+for (const [gram, count] of ngramCounts.entries()) {
+  if (count > 3) {
+    errors.push(`[Rule 41 Diversity] 6-word clause repeated across ${count} cards: "${gram}"`);
+  }
+}
+
+if (errors.length > 0) {
+  console.error(`lint-prompts: FAIL (${errors.length} issue(s)):\n${errors.slice(0, 25).join('\n')}`);
   process.exit(1);
 }
-console.log(`lint-prompts: OK (${plan.totalUniqueArt} card prompts across ${plan.totalSheets} sheets clean)`);
+
+console.log(`lint-prompts: OK (${allCards.length} unique Rule 41 prompts clean — 0 banned words, 0 repeated 6-word backdrops)`);

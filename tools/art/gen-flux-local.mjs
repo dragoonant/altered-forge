@@ -29,7 +29,7 @@ const MANIFEST_TS = path.join(ROOT, 'src/data/artManifest.ts');
 const STUDIO_URL = process.env.FLUX_STUDIO_URL || 'http://127.0.0.1:7880';
 
 const STYLE_PREFIX =
-  'Full-bleed borderless digital fantasy painting filling 100 percent of the canvas to all four edges with zero white margins, luminous modern European graphic novel ink linework with rich painterly watercolor-and-gouache lighting, warm golden sunlight and iridescent teal accents, painterly depth, completely wordless and untitled: ';
+  'Full-bleed borderless digital fantasy painting filling 100 percent of the canvas to all four edges with zero white margins, crisp modern European graphic novel ink linework with rich painterly gouache and watercolor shading, authentic scene-specific atmosphere and lighting, completely wordless and untitled: ';
 
 const PLAYMAT_PROMPT =
   'Top-down overhead view of a luxury explorer tabletop playmat filling 100 percent of the frame edge-to-edge, deep oiled walnut wood and dark saddle leather texture with subtle inlaid antique brass astrolabe arcs and compass geometry, bisected horizontally across the exact middle by a glowing iridescent teal-emerald and soft amethyst aurora mist horizon ribbon, gentle forest emerald glow on the left edge and warm mountain amber glow on the right edge, rich calm dark corners for card contrast, flat even tabletop surface, completely wordless and untitled, full-bleed.';

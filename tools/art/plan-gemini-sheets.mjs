@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * Plans category-separated 4K 3x3 Gemini Nano Banana 3 card illustration sheets for Altered Forge.
- * Groups unique card names (Common & Rare printings share one crisp bespoke art piece)
- * into Heroes, Characters, Spells, Permanents, and Tokens — zero Rule 23 words, zero text magnets.
+ * Plans category-separated 4K 3x3 card illustration sheets (and FLUX.2 klein subjects) for Altered Forge.
+ * Rule 41 compliant: EVERY unique card has its own hand-crafted setting, lighting, framing, and
+ * multi-subject / narrative action scene imported from tools/art/subjects.mjs.
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { CARD_SUBJECTS } from './subjects.mjs';
 
 const ROOT = process.cwd();
 const OUT_DIR = path.join(ROOT, 'art', 'audition', 'gemini');
@@ -26,60 +27,33 @@ function slugify(name) {
     .replace(/^-|-$/g, '');
 }
 
-const FACTION_MOTIFS = {
-  AX: 'warm brass clockwork foundry lighting, glowing amber energy coils, copper steam workshop atmosphere',
-  BR: 'fiery crimson sunset cliffs, heroic adventurer leather and steel gear, swirling golden embers',
-  LY: 'vibrant twilight carnival lanterns, flowing magenta and violet silk ribbons, whimsical musical sparkles',
-  MU: 'lush emerald enchanted forest canopy, dappled golden sunbeams, blooming bioluminescent flora',
-  OR: 'majestic cobalt and ivory sunlit citadel spires, crisp cerulean heraldic cloaks, soaring sky clouds',
-  YZ: 'mystical twilight amethyst observatory, swirling teal ethereal wisps, arcane starlight mists',
-  NE: 'iridescent teal and violet aurora tempest swirling across misty canyon clouds',
-};
-
-function sanitizeNameForPrompt(name) {
-  // Remove punctuation or words that might invite lettering or drift
-  return name
-    .replace(/[!?,.'"]/g, '')
-    .replace(/\bSign\b|\bBook\b|\bMap\b|\bBanner\b|\bScroll\b|\bNote\b|\bSeal\b/gi, 'relic')
-    .trim();
-}
-
-function buildSubject(card) {
-  const motif = FACTION_MOTIFS[card.faction] || FACTION_MOTIFS.NE;
-  const cleanName = sanitizeNameForPrompt(card.name);
-  const sub = card.subtypes.length > 0 ? card.subtypes.join(' ').toLowerCase() : card.type.toLowerCase();
-
-  if (card.type === 'HERO') {
-    return `Heroic dynamic portrait of two fantasy expedition partners (${cleanName}) standing side by side with their loyal spirit companion creature, ${motif}, expressive hand-painted European graphic novel illustration, vibrant colors, wordless`;
-  }
-  if (card.type === 'TOKEN') {
-    return `Dynamic fantasy ${sub} creature (${cleanName}) springing into action across a sunlit wilderness trail, ${motif}, vivid European storybook illustration, wordless`;
-  }
-  if (card.type === 'CHARACTER') {
-    return `Expressive fantasy ${sub} character (${cleanName}) on a dramatic expedition adventure, distinctive costume and pose, ${motif}, rich painted European bande dessinee illustration, wordless`;
-  }
-  if (card.type === 'SPELL') {
-    return `Dramatic magical spellburst scene depicting ${cleanName}, swirling elemental arcane energy and glowing light arcs across a fantasy landscape, ${motif}, dynamic painted European graphic novel illustration, no lettering, wordless`;
-  }
-  return `Grand architectural fantasy landmark and expedition campsite representing ${cleanName}, towering scenic vista with atmospheric light shafts, ${motif}, richly painted European graphic novel environment art, wordless`;
-}
-
-// Deduplicate by slug (Common + Rare printings share one bespoke art file)
+// Deduplicate by slug (Common + Rare printings share one crisp bespoke art piece)
 const uniqueBySlug = new Map();
+const missing = [];
 for (const c of CARDS) {
   const slug = slugify(c.name);
   if (!uniqueBySlug.has(slug)) {
+    const subject = CARD_SUBJECTS[slug];
+    if (!subject) {
+      missing.push(`${slug} (${c.name})`);
+      continue;
+    }
     uniqueBySlug.set(slug, {
       slug,
       name: c.name,
       faction: c.faction,
       type: c.type,
-      subject: buildSubject(c),
+      subject,
       cardIds: [c.id],
     });
   } else {
     uniqueBySlug.get(slug).cardIds.push(c.id);
   }
+}
+
+if (missing.length > 0) {
+  console.error(`Missing bespoke Rule 41 art subject(s) in tools/art/subjects.mjs:\n  - ${missing.join('\n  - ')}`);
+  process.exit(1);
 }
 
 const allEntries = [...uniqueBySlug.values()];
@@ -116,4 +90,6 @@ const plan = {
 };
 
 fs.writeFileSync(path.join(OUT_DIR, 'sheets-plan.json'), JSON.stringify(plan, null, 2), 'utf8');
-console.log(`Planned ${plan.totalSheets} Gemini 4K 3x3 sheets covering ${plan.totalUniqueArt} unique art subjects (${plan.totalCardIds} card IDs).`);
+console.log(
+  `Planned ${plan.totalSheets} sheets covering ${plan.totalUniqueArt} bespoke Rule 41 art subjects (${plan.totalCardIds} card IDs).`
+);
