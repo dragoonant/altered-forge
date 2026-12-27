@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CARD_BY_ID } from '../data/cards.generated';
+import { getCardEffect } from '../data/effects';
+import { query } from '../engine';
 import type { CardInstance, GameState } from '../engine/types';
 import { CardFace } from './CardFace';
 import type { ZoomTarget } from './CardZoom';
@@ -30,17 +32,21 @@ export const ChoiceModal: React.FC<ChoiceModalProps> = ({
   // Determine which player-0 prompt is active
   const isSetup = !state.pending && state.phase === 'SETUP_MANA' && state.activeSeat === 0;
   const isExpand = !state.pending && state.phase === 'MORNING_EXPAND' && state.activeSeat === 0;
+  const rLimit = query.reserveLimit(state, 0);
+  const countableReserve = state.players[0].reserve.filter((c) => !getCardEffect(c.cardId).exemptFromReserveLimit);
+  const exemptReserve = state.players[0].reserve.filter((c) => Boolean(getCardEffect(c.cardId).exemptFromReserveLimit));
+  const trueLandmarks = state.players[0].landmarks.filter((c) => CARD_BY_ID[c.cardId]?.type === 'LANDMARK');
   const isNightReserve =
     !state.pending &&
     state.phase === 'NIGHT' &&
     state.activeSeat === 0 &&
-    state.players[0].reserve.length > 2;
+    countableReserve.length > rLimit;
   const isNightLandmark =
     !state.pending &&
     state.phase === 'NIGHT' &&
     state.activeSeat === 0 &&
     !isNightReserve &&
-    state.players[0].landmarks.length > 2;
+    trueLandmarks.length > 2;
   const pd = state.pending && state.pending.seat === 0 ? state.pending : null;
 
   const modalKey = pd
@@ -185,8 +191,8 @@ export const ChoiceModal: React.FC<ChoiceModalProps> = ({
   // 3. Night Cleanup (Reserve Limit / Landmark Limit)
   if (isNightReserve || isNightLandmark) {
     const kind = isNightReserve ? 'reserve' : 'landmarks';
-    const cards: CardInstance[] = isNightReserve ? state.players[0].reserve : state.players[0].landmarks;
-    const keepCount = 2;
+    const cards: CardInstance[] = isNightReserve ? countableReserve : trueLandmarks;
+    const keepCount = isNightReserve ? rLimit : 2;
     return (
       <div className="af-modal-backdrop" data-testid="choice-modal">
         <div className="af-modal af-modal--wide">
@@ -194,7 +200,12 @@ export const ChoiceModal: React.FC<ChoiceModalProps> = ({
             <div>
               <div className="af-modal-kicker">DAY {state.day} NIGHT • {kind.toUpperCase()} LIMIT</div>
               <h2 className="af-modal-title">Keep {keepCount} Cards in Your {isNightReserve ? 'Reserve' : 'Landmark Zone'}</h2>
-              <p className="af-modal-sub">Select the {keepCount} cards to keep; all others will be discarded.</p>
+              <p className="af-modal-sub">
+                Select the {keepCount} cards to keep; all others will be discarded.
+                {isNightReserve && exemptReserve.length > 0
+                  ? ` (${exemptReserve.map((c) => CARD_BY_ID[c.cardId]?.name).join(', ')} kept automatically — exempt from Reserve limit.)`
+                  : ''}
+              </p>
             </div>
             <button type="button" className="af-btn af-btn--ghost" onClick={() => setPeeking(true)}>
               Hide — Check Board
@@ -242,7 +253,10 @@ export const ChoiceModal: React.FC<ChoiceModalProps> = ({
     }
   }
   const overCost = pd.maxTotalHandCost !== undefined && totalCostSelected > pd.maxTotalHandCost;
-  const canConfirm = selected.length >= pd.min && selected.length <= pd.max && !overCost;
+  const readyMana = query.countReadyMana(state, 0);
+  const totalToughTax = query.totalChoiceToughTax(state, 0, selected);
+  const overTough = totalToughTax > readyMana;
+  const canConfirm = selected.length >= pd.min && selected.length <= pd.max && !overCost && !overTough;
 
   return (
     <div className="af-modal-backdrop" data-testid="choice-modal">
@@ -305,6 +319,7 @@ export const ChoiceModal: React.FC<ChoiceModalProps> = ({
             {pd.maxTotalHandCost !== undefined
               ? `Selected ${selected.length}/${pd.max} • Cost ${totalCostSelected}/${pd.maxTotalHandCost}`
               : `Selected ${selected.length} / ${pd.min === pd.max ? pd.max : `${pd.min}–${pd.max}`}`}
+            {totalToughTax > 0 ? ` • Tough Tax ${totalToughTax}/${readyMana} Mana` : ''}
           </span>
           <div className="af-modal-actions">
             {pd.min === 0 && (

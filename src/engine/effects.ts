@@ -8,6 +8,7 @@ import {
   effectiveStats,
   findBoardChar,
   findLandmark,
+  hasZeroBaseStat,
   isExpeditionBehind,
   isExpeditionBehindOrTied,
   isExpeditionInTerrain,
@@ -368,8 +369,8 @@ export function removeCardFromBoard(
     // Remove from expedition
     p.expeditions[exp].splice(index, 1);
 
-    // Check replacement effects on leaving Expedition: Tiny Jinn / Mighty Jinn
-    if (destination === 'reserve' || destination === 'discard' || destination === 'sacrifice') {
+    // Check replacement effects on leaving Expedition: Tiny Jinn / Mighty Jinn (applies to any non-Mana destination!)
+    if (destination !== 'mana') {
       if (spec.leaveToManaIfBoosted && wasBoosted) {
         p.mana.push({ ...refreshHiddenUid(state, card), exhausted: true });
         emitLog(state, {
@@ -386,28 +387,13 @@ export function removeCardFromBoard(
         return true;
       }
       if (spec.leaveToManaOptional && !card.isToken) {
-        // Queue Yes/No prompt to put Mighty Jinn in Mana instead
-        setPending(state, {
-          id: `jinn-mana-${state.nextLogId}`,
+        // Queue continuation frame (never overwrite active state.pending when multiple Mighty Jinns leave simultaneously!)
+        state.continuations.push({
+          op: 'MIGHTY_JINN_PROMPT',
           seat: owner,
-          kind: 'YES_NO',
-          title: 'Mighty Jinn — Mana Zone?',
-          prompt: `Put ${cardName(card.cardId)} into your Mana Zone as an exhausted Mana Orb instead of ${wasFleeting || destination !== 'reserve' ? 'Discard' : 'Reserve'}?`,
           sourceCardId: card.cardId,
-          min: 1,
-          max: 1,
-          options: [
-            { id: 'yes', label: 'Put in Mana Zone (Exhausted Orb)' },
-            { id: 'no', label: wasFleeting || destination !== 'reserve' ? 'Send to Discard' : 'Send to Reserve' },
-          ],
-          confirmLabel: 'Confirm',
-          resume: {
-            op: 'MIGHTY_JINN_CHOICE',
-            seat: owner,
-            sourceCardId: card.cardId,
-            expedition: exp,
-            data: { card, destination, wasFleeting, exhaustInReserve },
-          },
+          expedition: exp,
+          data: { card, destination, wasFleeting, exhaustInReserve },
         });
         fireLeaveTriggers(state, owner, exp, card, wasFleeting, destination === 'sacrifice');
         return true;
@@ -630,22 +616,20 @@ export function onCharacterJoinedExpedition(
 
 export function rollDie(state: GameState, seat: Seat, sourceCardId?: string): number {
   const p = state.players[seat];
-  const hasExtra = p.landmarks.some((lm) => getCardEffect(lm.cardId).extraDieKeepBest);
-  let r1: number;
-  [r1, state.rngState] = randInt(state.rngState, 6);
-  r1 += 1;
-  let final = r1;
-  if (hasExtra) {
-    let r2: number;
-    [r2, state.rngState] = randInt(state.rngState, 6);
-    r2 += 1;
-    // The Ouroboros: roll 2 dice, keep the higher (best for all Lyra effects: 6+ / 4+ / X boosts)
-    final = Math.max(r1, r2);
+  const extraCount = p.landmarks.filter((lm) => getCardEffect(lm.cardId).extraDieKeepBest).length;
+  const rolls: number[] = [];
+  for (let i = 0; i < 1 + extraCount; i++) {
+    let r: number;
+    [r, state.rngState] = randInt(state.rngState, 6);
+    rolls.push(r + 1);
+  }
+  const final = Math.max(...rolls);
+  if (extraCount > 0) {
     emitLog(state, {
       seat,
       type: 'DIE_ROLL',
-      headline: `Die Roll: ${final} (Ouroboros: ${r1}, ${r2})`,
-      detail: `Rolled ${r1} and ${r2} via The Ouroboros, keeping ${final}.`,
+      headline: `Die Roll: ${final} (Ouroboros: ${rolls.join(', ')})`,
+      detail: `Rolled ${rolls.join(', ')} via The Ouroboros (${extraCount} extra), keeping ${final}.`,
       sourceCardId,
       value: final,
     });
@@ -801,6 +785,44 @@ function getEligiblePerms(
 function executeContinuationFrame(state: GameState, frame: ContinuationFrame): void {
   const seat = frame.seat;
   const p = state.players[seat];
+
+  if (frame.op === 'MIGHTY_JINN_PROMPT') {
+    const card = frame.data?.card as CardInstance;
+    const destination = String(frame.data?.destination ?? 'reserve');
+    const wasFleeting = Boolean(frame.data?.wasFleeting);
+    const exhaustInReserve = Boolean(frame.data?.exhaustInReserve);
+    const fallbackLabel =
+      destination === 'hand'
+        ? 'Return to Hand'
+        : destination === 'top_deck'
+          ? 'Put on Top of Deck'
+          : destination === 'reserve' && !wasFleeting
+            ? 'Send to Reserve'
+            : 'Send to Discard';
+    setPending(state, {
+      id: `jinn-mana-${state.nextLogId}`,
+      seat,
+      kind: 'YES_NO',
+      title: 'Mighty Jinn — Mana Zone?',
+      prompt: `Put ${cardName(card.cardId)} into your Mana Zone as an exhausted Mana Orb instead of ${fallbackLabel}?`,
+      sourceCardId: card.cardId,
+      min: 1,
+      max: 1,
+      options: [
+        { id: 'yes', label: 'Put in Mana Zone (Exhausted Orb)' },
+        { id: 'no', label: fallbackLabel },
+      ],
+      confirmLabel: 'Confirm',
+      resume: {
+        op: 'MIGHTY_JINN_CHOICE',
+        seat,
+        sourceCardId: card.cardId,
+        expedition: frame.expedition,
+        data: { card, destination, wasFleeting, exhaustInReserve },
+      },
+    });
+    return;
+  }
 
   if (frame.op === 'BASIRA_TRIGGER') {
     if (p.hero.exhausted) return;
@@ -1240,7 +1262,9 @@ function executeEffectOp(
       const found = findBoardChar(state, sourceUid);
       if (!found) return;
       let ok = false;
-      if (effectOp.cond === 'twoLandmarks') ok = p.landmarks.length >= 2;
+      if (effectOp.cond === 'twoLandmarks') {
+        ok = p.landmarks.filter((lm) => CARD_BY_ID[lm.cardId]?.type === 'LANDMARK').length >= 2;
+      }
       else if (effectOp.cond === 'twoPlants') {
         ok = allBoardChars(state, seat).filter(({ card }) => CARD_BY_ID[card.cardId]?.subtypes.includes('Plant')).length >= 2;
       } else if (effectOp.cond === 'twoInReserve') ok = p.reserve.length >= 2;
@@ -1514,12 +1538,13 @@ function executeEffectOp(
         confirmLabel: 'Send Selected to Reserve',
         options: targets.map((t) => ({
           id: t.card.uid,
-          label: `${cardName(t.card.cardId)} [Cost ${CARD_BY_ID[t.card.cardId]?.handCost ?? 0}] (${t.seat === seat ? 'Yours' : 'Foe'})`,
+          label: `${cardName(t.card.cardId)} [Cost ${CARD_BY_ID[t.card.cardId]?.handCost ?? 0}] (${t.seat === seat ? 'Yours' : 'Foe'})${t.tax ? ` [+${t.tax} Mana]` : ''}`,
           cardUid: t.card.uid,
           cardId: t.card.cardId,
           seat: t.seat,
           expedition: t.exp,
           zone: 'expedition',
+          tax: t.tax,
         })),
         resume: { op: 'RESOLVE_SEND_TO_RESERVE', seat, sourceCardId, data: { thenExhaust: false } },
       });
@@ -1661,12 +1686,13 @@ function executeEffectOp(
         for (const t of getEligibleChars(state, seat, { statusOnly: true })) {
           opts.push({
             id: t.card.uid,
-            label: `${cardName(t.card.cardId)} [${t.card.statuses.join('/')}] (${t.seat === seat ? 'Yours' : 'Foe'})`,
+            label: `${cardName(t.card.cardId)} [${t.card.statuses.join('/')}] (${t.seat === seat ? 'Yours' : 'Foe'})${t.tax ? ` [+${t.tax} Mana]` : ''}`,
             cardUid: t.card.uid,
             cardId: t.card.cardId,
             seat: t.seat,
             expedition: t.exp,
             zone: 'expedition',
+            tax: t.tax,
           });
         }
       }
@@ -1910,9 +1936,9 @@ function executeEffectOp(
       return;
     }
     case 'READY_EXHAUSTED_RESERVE': {
-      const ex = p.reserve.filter((c) => c.exhausted);
-      if (ex.length === 0) return;
       if (effectOp.all) {
+        const ex = p.reserve.filter((c) => c.exhausted);
+        if (ex.length === 0) return;
         for (const c of ex) c.exhausted = false;
         emitLog(state, {
           seat,
@@ -1925,26 +1951,36 @@ function executeEffectOp(
         });
         return;
       }
+      // Rocket Puffin: "You may ready an exhausted card in Reserve" (either player's Reserve)
+      const exOpts: ChoiceOption[] = [];
+      for (const s of [seat, opp] as Seat[]) {
+        for (const c of state.players[s].reserve) {
+          if (c.exhausted) {
+            exOpts.push({
+              id: c.uid,
+              label: `${cardName(c.cardId)} (${s === seat ? 'Your' : 'Foe'} Reserve)`,
+              cardUid: c.uid,
+              cardId: c.cardId,
+              seat: s,
+              zone: 'reserve',
+            });
+          }
+        }
+      }
+      if (exOpts.length === 0) return;
       setPending(state, {
         id: `ready-res-${state.nextLogId}`,
         seat,
         kind: 'TARGET_RESERVE',
         title: `${srcName} — Ready Reserve Card`,
-        prompt: `Ready an exhausted card in your Reserve${effectOp.boostSelfIfDone ? ` to give ${srcName} +${effectOp.boostSelfIfDone} Boost` : ''}?`,
+        prompt: `Ready an exhausted card in Reserve${effectOp.boostSelfIfDone ? ` to give ${srcName} +${effectOp.boostSelfIfDone} Boost` : ''}?`,
         sourceCardId,
         sourceUid,
         min: effectOp.optional ? 0 : 1,
         max: 1,
         declineLabel: effectOp.optional ? 'Skip' : undefined,
         confirmLabel: 'Ready Card',
-        options: ex.map((c) => ({
-          id: c.uid,
-          label: cardName(c.cardId),
-          cardUid: c.uid,
-          cardId: c.cardId,
-          seat,
-          zone: 'reserve',
-        })),
+        options: exOpts,
         resume: {
           op: 'RESOLVE_READY_RESERVE',
           seat,
@@ -2084,9 +2120,9 @@ function executeEffectOp(
         detail: `Player ${seat + 1} ends their turn without passing — may still play later this Afternoon.`,
         sourceCardId,
       });
-      // Advance turn to opponent if opponent has not passed
-      if (!state.players[opp].passed) {
-        state.activeSeat = opp;
+      // Push to back of continuations so sacrifice/leave triggers resolve first & turnMods clear cleanly!
+      if (!state.continuations.some((f) => f.op === 'ENGINE_FINISH_AFTERNOON_TURN' && f.seat === seat)) {
+        state.continuations.push({ op: 'ENGINE_FINISH_AFTERNOON_TURN', seat });
       }
       return;
     }
@@ -2166,9 +2202,9 @@ function executeEffectOp(
       return;
     }
     case 'DIE_ROLL_BOOST_TARGET': {
+      const roll = rollDie(state, seat, sourceCardId);
       const targets = getEligibleChars(state, seat);
       if (targets.length === 0) return;
-      const roll = rollDie(state, seat, sourceCardId);
       setPending(state, {
         id: `allin-${state.nextLogId}`,
         seat,
@@ -2252,6 +2288,10 @@ export function resolvePendingAnswer(state: GameState, choiceIds: string[]): voi
           targetSeat: seat,
           targetZone: 'mana',
         });
+      } else if (destination === 'hand') {
+        p.hand.push(refreshHiddenUid(state, card));
+      } else if (destination === 'top_deck') {
+        p.deck.unshift(refreshHiddenUid(state, card));
       } else if (destination === 'reserve' && !wasFleeting) {
         putCardInReserve(state, seat, card, exhaustInReserve, card.cardId, 'expedition');
       } else {
@@ -2301,13 +2341,13 @@ export function resolvePendingAnswer(state: GameState, choiceIds: string[]): voi
       const top = p.deck.shift();
       if (!top) break;
       const def = CARD_BY_ID[top.cardId];
-      if (def && def.type === 'CHARACTER') {
+      if (def && (def.type === 'CHARACTER' || def.type === 'EXPEDITION_PERMANENT')) {
         setPending(state, {
           id: `auraq-play-${state.nextLogId}`,
           seat,
           kind: 'MODE',
           title: `Auraq Revealed: ${def.name}`,
-          prompt: `Play ${def.name} (${def.forest}/${def.mountain}/${def.water}) for free or put it into your Hand?`,
+          prompt: `Play ${def.name} for free or put it into your Hand? (No {H} abilities activate.)`,
           sourceCardId: top.cardId,
           min: 1,
           max: 1,
@@ -2319,8 +2359,25 @@ export function resolvePendingAnswer(state: GameState, choiceIds: string[]): voi
           ],
           resume: { op: 'RESOLVE_AURAQ_REVEAL', seat, sourceCardId: p.hero.cardId, data: { card: top } },
         });
+      } else if (def && (def.type === 'SPELL' || def.type === 'LANDMARK')) {
+        setPending(state, {
+          id: `auraq-play-${state.nextLogId}`,
+          seat,
+          kind: 'MODE',
+          title: `Auraq Revealed: ${def.name}`,
+          prompt: `Play ${def.name} (${def.type.toLowerCase()}) for free or put it into your Hand?`,
+          sourceCardId: top.cardId,
+          min: 1,
+          max: 1,
+          confirmLabel: 'Confirm',
+          options: [
+            { id: 'cast', label: `Play ${def.name} for Free` },
+            { id: 'hand', label: `Put ${def.name} in Hand` },
+          ],
+          resume: { op: 'RESOLVE_AURAQ_REVEAL', seat, sourceCardId: p.hero.cardId, data: { card: top } },
+        });
       } else {
-        p.hand.push(top);
+        p.hand.push(refreshHiddenUid(state, top));
         emitLog(state, {
           seat,
           type: 'DRAW',
@@ -2337,7 +2394,11 @@ export function resolvePendingAnswer(state: GameState, choiceIds: string[]): voi
     case 'RESOLVE_AURAQ_REVEAL': {
       const card = resume.data?.card as CardInstance;
       const pick = choiceIds[0];
-      if (pick === 'hero' || pick === 'companion') {
+      const def = CARD_BY_ID[card.cardId];
+      const spec = getCardEffect(card.cardId);
+      if ((pick === 'hero' || pick === 'companion') && def?.type === 'CHARACTER') {
+        card.exhausted = false;
+        card.statuses = [];
         p.expeditions[pick].push(card);
         emitLog(state, {
           seat,
@@ -2348,11 +2409,68 @@ export function resolvePendingAnswer(state: GameState, choiceIds: string[]): voi
           targetSeat: seat,
           targetExpedition: pick,
         });
+        if (hasZeroBaseStat(card.cardId)) {
+          p.hero.counters++;
+          emitLog(state, {
+            seat,
+            type: 'TRIGGER',
+            headline: `Auraq Performance (${p.hero.counters}/5)`,
+            detail: `${cardName(card.cardId)} has a 0 base stat — Auraq gained 1 Performance counter.`,
+            sourceCardId: p.hero.cardId,
+            value: p.hero.counters,
+          });
+        }
         onCharacterJoinedExpedition(state, seat, card, pick, false);
-        const spec = getCardEffect(card.cardId);
         if (spec.onPlay) queueOps(state, spec.onPlay, seat, card.uid, card.cardId, pick);
+      } else if ((pick === 'hero' || pick === 'companion') && def?.type === 'EXPEDITION_PERMANENT') {
+        card.exhausted = false;
+        card.attachedExpedition = pick;
+        p.landmarks.push(card);
+        emitLog(state, {
+          seat,
+          type: 'PLAY_CARD',
+          headline: `Auraq Showtime! ${cardName(card.cardId)} (Free)`,
+          detail: `Played Gear ${cardName(card.cardId)} for free into ${pick} Expedition.`,
+          sourceCardId: card.cardId,
+          targetSeat: seat,
+          targetZone: 'landmarks',
+          targetExpedition: pick,
+        });
+        if (spec.onPlay) queueOps(state, spec.onPlay, seat, card.uid, card.cardId, pick);
+      } else if (pick === 'cast' && def?.type === 'LANDMARK') {
+        card.exhausted = false;
+        card.attachedExpedition = undefined;
+        p.landmarks.push(card);
+        emitLog(state, {
+          seat,
+          type: 'PLAY_CARD',
+          headline: `Auraq Showtime! ${cardName(card.cardId)} (Free)`,
+          detail: `Deployed Landmark ${cardName(card.cardId)} for free.`,
+          sourceCardId: card.cardId,
+          targetSeat: seat,
+          targetZone: 'landmarks',
+        });
+        if (spec.onPlay) queueOps(state, spec.onPlay, seat, card.uid, card.cardId);
+      } else if (pick === 'cast' && def?.type === 'SPELL') {
+        p.spellsPlayedThisDay++;
+        emitLog(state, {
+          seat,
+          type: 'PLAY_CARD',
+          headline: `Auraq Showtime! Cast ${cardName(card.cardId)} (Free)`,
+          detail: `Cast ${cardName(card.cardId)} for free via Auraq & Kibble.`,
+          sourceCardId: card.cardId,
+          targetSeat: seat,
+        });
+        if (spec.onSpell) queueOps(state, spec.onSpell, seat, card.uid, card.cardId);
+        state.continuations.push({
+          op: 'ENGINE_SPELL_FINISH',
+          seat,
+          sourceUid: card.uid,
+          sourceCardId: card.cardId,
+          data: { card, from: 'hand' },
+        });
       } else {
-        p.hand.push(card);
+        p.hand.push(refreshHiddenUid(state, card));
       }
       break;
     }
@@ -2363,6 +2481,7 @@ export function resolvePendingAnswer(state: GameState, choiceIds: string[]): voi
         const idx = state.players[s].reserve.findIndex((c) => c.uid === uid);
         if (idx >= 0) {
           const [card] = state.players[s].reserve.splice(idx, 1);
+          card.boosts = 0;
           card.exhausted = false;
           state.players[s].discard.push(card);
           notifyReserveLeftAfternoon(state, s);
@@ -2588,7 +2707,16 @@ export function resolvePendingAnswer(state: GameState, choiceIds: string[]): voi
       }
       const thenOps = (resume.data?.thenOps as EffectOp[]) ?? [];
       if (anySac && thenOps.length > 0) {
-        queueOps(state, thenOps, seat, resume.sourceUid, resume.sourceCardId, resume.expedition);
+        // Append thenOps AFTER any sacrifice/leave triggers so Maw/Jellyfish resolve before AFTER_YOU
+        const frames: ContinuationFrame[] = thenOps.map((op) => ({
+          op: 'RUN_EFFECT_OP',
+          seat,
+          sourceUid: resume.sourceUid,
+          sourceCardId: resume.sourceCardId,
+          expedition: resume.expedition,
+          data: { effectOp: op },
+        }));
+        state.continuations.push(...frames);
       }
       break;
     }
@@ -2614,23 +2742,26 @@ export function resolvePendingAnswer(state: GameState, choiceIds: string[]): voi
     case 'RESOLVE_READY_RESERVE': {
       const uid = choiceIds[0];
       if (!uid) break;
-      const card = p.reserve.find((c) => c.uid === uid);
-      if (card) {
-        card.exhausted = false;
-        emitLog(state, {
-          seat,
-          type: 'TRIGGER',
-          headline: `Readied ${cardName(card.cardId)}`,
-          detail: `${cardName(card.cardId)} in Reserve is now ready.`,
-          sourceCardId: resume.sourceCardId,
-          targetCardId: card.cardId,
-          targetSeat: seat,
-          targetZone: 'reserve',
-        });
-        const boostSelf = Number(resume.data?.boostSelfIfDone ?? 0);
-        if (boostSelf > 0 && resume.sourceUid) {
-          const found = findBoardChar(state, resume.sourceUid);
-          if (found) addBoosts(state, found.seat, found.card, boostSelf, resume.sourceCardId, found.exp);
+      for (const s of [0, 1] as Seat[]) {
+        const card = state.players[s].reserve.find((c) => c.uid === uid);
+        if (card) {
+          card.exhausted = false;
+          emitLog(state, {
+            seat,
+            type: 'TRIGGER',
+            headline: `Readied ${cardName(card.cardId)}`,
+            detail: `${cardName(card.cardId)} in Player ${s + 1}'s Reserve is now ready.`,
+            sourceCardId: resume.sourceCardId,
+            targetCardId: card.cardId,
+            targetSeat: s,
+            targetZone: 'reserve',
+          });
+          const boostSelf = Number(resume.data?.boostSelfIfDone ?? 0);
+          if (boostSelf > 0 && resume.sourceUid) {
+            const found = findBoardChar(state, resume.sourceUid);
+            if (found) addBoosts(state, found.seat, found.card, boostSelf, resume.sourceCardId, found.exp);
+          }
+          break;
         }
       }
       break;

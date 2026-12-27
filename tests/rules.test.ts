@@ -70,8 +70,17 @@ describe('Altered TCG Core Rules (AF-R01..AF-R25)', () => {
     const fleeting = { ...s.players[0].deck.pop()!, statuses: ['fleeting' as const] };
     s.players[0].expeditions.hero.push(normal, anchored, asleep, fleeting);
 
-    // Asleep contributes 0 to stats
-    expect(query.effectiveStats(s, 0, asleep)).toEqual({ forest: 0, mountain: 0, water: 0 });
+    // Asleep keeps real stats (so Tiny Jail can't target Asleep giants), but contributes 0 to Dusk Expedition totals!
+    const asleepSt = query.effectiveStats(s, 0, asleep);
+    expect(asleepSt.forest + asleepSt.mountain + asleepSt.water).toBeGreaterThanOrEqual(0);
+    const soloAsleepState = {
+      ...s,
+      players: [
+        { ...s.players[0], expeditions: { hero: [asleep], companion: [] } },
+        s.players[1],
+      ] as [typeof s.players[0], typeof s.players[1]],
+    };
+    expect(query.rawExpeditionStats(soloAsleepState, 0, 'hero')).toEqual({ forest: 0, mountain: 0, water: 0 });
 
     s = apply(s, { type: 'PASS_TURN', seat: 0 }).state;
     s = apply(s, { type: 'PASS_TURN', seat: 1 }).state;
@@ -204,12 +213,14 @@ describe('Altered TCG Core Rules (AF-R01..AF-R25)', () => {
     expect(res.state.players[0].expeditions.hero.some((c) => c.uid === 'icarus1')).toBe(false);
   });
 
-  it('Hidden-info view() masks opponent hand, decks, and unrevealed Tumult cards + replayTrace determinism', () => {
+  it('Hidden-info view() masks opponent hand, decks, unrevealed Tumult cards, seed & rngState + replayTrace determinism', () => {
     const d0 = DECKS[0];
     const d1 = DECKS[1];
     const setup = { seed: 777, decks: [d0, d1] as [typeof d0, typeof d1], firstPlayer: 0 as const };
     let s = createGame(setup);
     const v0 = view(s, 0);
+    expect(v0.seed).toBe(0);
+    expect(v0.rngState).toBe(0);
     expect(v0.players[1].hand.every((c) => c.cardId === 'HIDDEN')).toBe(true);
     expect(v0.players[0].hand.every((c) => c.cardId !== 'HIDDEN')).toBe(true);
     expect(v0.regions[1].terrains.length).toBe(0);
@@ -224,5 +235,80 @@ describe('Altered TCG Core Rules (AF-R01..AF-R25)', () => {
     expect(rep.ok).toBe(true);
     expect(rep.state.actionCount).toBe(s.actionCount);
     expect(rep.state.log.length).toBe(s.log.length);
+  });
+
+  it('M3.5 Audit Regressions: Dual Mighty Jinn, Eternal+Asleep+Anchored Rest, Additive Tough Tax, Tech Lab Reserve Limit', () => {
+    const d0 = DECK_BY_ID['starter-mu-teija'];
+    const d1 = DECK_BY_ID['starter-yz-akesha'];
+    let s = passSetup(createGame({ seed: 202, decks: [d0, d1], firstPlayer: 0 }));
+
+    // 1. Eternal (Hydracaena) with BOTH Asleep and Anchored clears BOTH at Night Rest
+    const hydra = {
+      uid: 'hydra1',
+      cardId: 'ALT_CORE_B_MU_22_C',
+      owner: 0 as const,
+      boosts: 0,
+      statuses: ['anchored' as const, 'asleep' as const],
+      exhausted: false,
+      counters: 0,
+    };
+    s.players[0].expeditions.hero.push(hydra);
+
+    // 2. Two Mighty Jinns leaving simultaneously during Night Rest prompt sequentially without losing either card
+    const jinn1 = { uid: 'mj1', cardId: 'ALT_CORE_B_BR_19_C', owner: 1 as const, boosts: 0, statuses: [], exhausted: false, counters: 0 };
+    const jinn2 = { uid: 'mj2', cardId: 'ALT_CORE_B_BR_19_C', owner: 1 as const, boosts: 0, statuses: [], exhausted: false, counters: 0 };
+    s.players[1].expeditions.hero.push(jinn1, jinn2);
+
+    // 3. Tech Lab Unit raises Reserve limit to 3
+    s.players[0].landmarks.push({
+      uid: 'tlu1',
+      cardId: 'ALT_BISE_B_AX_61_R1',
+      owner: 0 as const,
+      boosts: 0,
+      statuses: [],
+      exhausted: false,
+      counters: 0,
+    });
+    expect(query.reserveLimit(s, 0)).toBe(3);
+
+    // 4. Additive Tough X: Achilles (Tough 2) + The Spindle (Tough 2) = 4
+    s.players[0].landmarks.push({
+      uid: 'spindle1',
+      cardId: 'ALT_CORE_B_MU_30_C',
+      owner: 0 as const,
+      boosts: 0,
+      statuses: [],
+      exhausted: false,
+      counters: 0,
+    });
+    const achilles = {
+      uid: 'ach1',
+      cardId: 'ALT_CORE_B_BR_21_R1',
+      owner: 0 as const,
+      boosts: 0,
+      statuses: [],
+      exhausted: false,
+      counters: 0,
+    };
+    s.players[0].expeditions.companion.push(achilles);
+    expect(query.toughTax(s, 1, 0, achilles)).toBe(4);
+
+    // Pass Afternoon -> Night Rest triggers BOTH Mighty Jinn prompts sequentially!
+    s = apply(s, { type: 'PASS_TURN', seat: 0 }).state;
+    s = apply(s, { type: 'PASS_TURN', seat: 1 }).state;
+
+    // Hydracaena stayed and cleared BOTH anchored and asleep
+    const stayedHydra = s.players[0].expeditions.hero.find((c) => c.uid === 'hydra1');
+    expect(stayedHydra).toBeDefined();
+    expect(stayedHydra!.statuses).toEqual([]);
+
+    // First Mighty Jinn prompt
+    expect(s.pending?.resume.op).toBe('MIGHTY_JINN_CHOICE');
+    s = apply(s, { type: 'ANSWER_CHOICE', seat: 1, choiceIds: ['yes'] }).state;
+    // Second Mighty Jinn prompt (NOT overwritten or lost!)
+    expect(s.pending?.resume.op).toBe('MIGHTY_JINN_CHOICE');
+    s = apply(s, { type: 'ANSWER_CHOICE', seat: 1, choiceIds: ['no'] }).state;
+    expect(s.players[1].mana.length).toBe(4);
+    expect(s.players[1].reserve.some((c) => c.uid === 'mj2')).toBe(true);
   });
 });

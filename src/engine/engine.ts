@@ -27,12 +27,14 @@ import {
   arenaTotals,
   countReadyMana,
   effectiveCost,
+  effectiveRegionTerrains,
   expeditionTotals,
   hasZeroBaseStat,
   isEternal,
   isExpeditionInTerrain,
   otherSeat,
   reserveLimit,
+  totalChoiceToughTax,
   whyNot,
 } from './query';
 import { buildAdventureRegions, randInt, shuffleDeterministic } from './rng';
@@ -353,21 +355,39 @@ function runDuskPhase(state: GameState): void {
       : 'Comparing Forest, Mountain, and Water totals in both Expeditions.',
   });
 
-  // Fire At Dusk triggers first (Kadigiran Mage-Dancer R1)
+  // Fire At Dusk triggers BEFORE evaluating progress (CR 4.2.4.a), in FIFO [firstPlayer, secondPlayer] order
+  const duskFrames: ContinuationFrame[] = [];
   for (const s of [state.firstPlayer, otherSeat(state.firstPlayer)] as Seat[]) {
     for (const { card, exp } of allBoardChars(state, s)) {
       const ops = getCardEffect(card.cardId).onDusk;
-      if (ops) queueOps(state, ops, s, card.uid, card.cardId, exp);
+      if (ops) {
+        for (const op of ops) {
+          duskFrames.push({
+            op: 'RUN_EFFECT_OP',
+            seat: s,
+            sourceUid: card.uid,
+            sourceCardId: card.cardId,
+            expedition: exp,
+            data: { effectOp: op },
+          });
+        }
+      }
     }
   }
+  duskFrames.push({ op: 'ENGINE_DUSK_PROGRESS', seat: state.firstPlayer });
+  state.continuations.push(...duskFrames);
+  drainEngine(state);
+}
 
+function runDuskProgress(state: GameState): void {
   if (state.inArena) {
-    // AF-R16: Arena comparison — win majority of the 3 terrains (Forest, Mountain, Water)
+    // AF-R16: Arena comparison — win majority of active Arena terrains (honoring The Kraken if in play!)
+    const activeTerrains = effectiveRegionTerrains(state, 0, 'hero');
     const t0 = arenaTotals(state, 0);
     const t1 = arenaTotals(state, 1);
     let w0 = 0;
     let w1 = 0;
-    for (const k of ['forest', 'mountain', 'water'] as const) {
+    for (const k of activeTerrains) {
       if (t0[k] > t1[k]) w0++;
       else if (t1[k] > t0[k]) w1++;
     }
@@ -375,7 +395,7 @@ function runDuskPhase(state: GameState): void {
       seat: state.firstPlayer,
       type: 'DUSK_COMPARE',
       headline: `Arena Dusk: P1 (${t0.forest}/${t0.mountain}/${t0.water}) vs P2 (${t1.forest}/${t1.mountain}/${t1.water})`,
-      detail: `Terrains won — Player 1: ${w0}, Player 2: ${w1}.`,
+      detail: `Terrains won (${activeTerrains.join('/')}) — Player 1: ${w0}, Player 2: ${w1}.`,
     });
     if (w0 > w1) {
       state.winner = 0;
@@ -392,17 +412,19 @@ function runDuskPhase(state: GameState): void {
       return;
     }
     // Still tied -> proceed to Night and another Arena Day
+    state.advancedThisDusk = { 0: { hero: false, companion: false }, 1: { hero: false, companion: false } };
     state.continuations.push({ op: 'ENGINE_START_NIGHT', seat: state.firstPlayer });
-    drainEngine(state);
     return;
   }
 
   // Standard Dusk progress
-  const advanced: Record<Seat, { hero: boolean; companion: boolean }> = {
+  const advanced: { 0: { hero: boolean; companion: boolean }; 1: { hero: boolean; companion: boolean } } = {
     0: { hero: false, companion: false },
     1: { hero: false, companion: false },
   };
   const forestAdvanceSeats: Seat[] = [];
+  const failAdvanceFrames: ContinuationFrame[] = [];
+  const seatOrder: Seat[] = [state.firstPlayer, otherSeat(state.firstPlayer)];
 
   for (const exp of ['hero', 'companion'] as ExpeditionKind[]) {
     const t0 = expeditionTotals(state, 0, exp);
@@ -415,7 +437,7 @@ function runDuskPhase(state: GameState): void {
       targetExpedition: exp,
     });
 
-    for (const s of [0, 1] as Seat[]) {
+    for (const s of seatOrder) {
       const tot = s === 0 ? t0 : t1;
       if (tot.willAdvance) {
         advanced[s][exp] = true;
@@ -439,24 +461,36 @@ function runDuskPhase(state: GameState): void {
           forestAdvanceSeats.push(s);
         }
       } else {
-        // Trigger onFailAdvance (Monolith Legate, Ordis Attorney, Thoth)
+        // Trigger onFailAdvance (Monolith Legate, Ordis Attorney, Thoth) in FIFO [firstPlayer, secondPlayer] order
         for (const card of state.players[s].expeditions[exp]) {
           const failOps = getCardEffect(card.cardId).onFailAdvance;
           if (failOps) {
-            queueOps(state, failOps, s, card.uid, card.cardId, exp);
+            for (const op of failOps) {
+              failAdvanceFrames.push({
+                op: 'RUN_EFFECT_OP',
+                seat: s,
+                sourceUid: card.uid,
+                sourceCardId: card.cardId,
+                expedition: exp,
+                data: { effectOp: op },
+              });
+            }
           }
         }
       }
     }
   }
 
+  state.advancedThisDusk = advanced;
+  if (failAdvanceFrames.length > 0) {
+    state.continuations.push(...failAdvanceFrames);
+  }
   // Rin & Orchid: When one of your Expeditions moves forward due to Forest — Draw a card, then put a card from hand in Reserve
   for (const s of forestAdvanceSeats) {
     state.continuations.push({ op: 'RIN_FOREST_DRAW', seat: s, sourceCardId: state.players[s].hero.cardId });
   }
 
   state.continuations.push({ op: 'ENGINE_START_NIGHT', seat: state.firstPlayer });
-  drainEngine(state);
 }
 
 function startNightPhase(state: GameState): void {
@@ -468,21 +502,54 @@ function startNightPhase(state: GameState): void {
     detail: 'Resting Expeditions to Reserve and checking Reserve/Landmark limits.',
   });
 
-  // AF-R13: Rest all Characters in Expeditions
+  // AF-R13: Evaluate Rest simultaneously before mutating (so Persephone + Demeter & Eternal + Asleep/Anchored work per CR 4.2.5.a!)
+  const toRest: { seat: Seat; exp: ExpeditionKind; card: CardInstance }[] = [];
+  const toStayClear: { seat: Seat; exp: ExpeditionKind; card: CardInstance }[] = [];
+
   for (const s of [state.firstPlayer, otherSeat(state.firstPlayer)] as Seat[]) {
     for (const exp of ['hero', 'companion'] as ExpeditionKind[]) {
-      const snapshot = [...state.players[s].expeditions[exp]];
-      for (const card of snapshot) {
-        if (isEternal(state, s, exp, card)) continue;
-        if (card.statuses.includes('anchored')) {
-          removeStatus(state, s, card, 'anchored', card.cardId, exp);
-          continue;
+      for (const card of state.players[s].expeditions[exp]) {
+        const stays =
+          isEternal(state, s, exp, card) ||
+          card.statuses.includes('anchored') ||
+          card.statuses.includes('asleep');
+        if (stays) {
+          toStayClear.push({ seat: s, exp, card });
+        } else {
+          toRest.push({ seat: s, exp, card });
         }
-        if (card.statuses.includes('asleep')) {
-          removeStatus(state, s, card, 'asleep', card.cardId, exp);
-          continue;
-        }
-        removeCardFromBoard(state, card.uid, 'reserve', s, card.cardId);
+      }
+    }
+  }
+
+  // Clear BOTH anchored and asleep on every staying character (including Eternal characters!)
+  for (const { seat: s, exp, card } of toStayClear) {
+    if (card.statuses.includes('anchored')) {
+      removeStatus(state, s, card, 'anchored', card.cardId, exp);
+    }
+    if (card.statuses.includes('asleep')) {
+      removeStatus(state, s, card, 'asleep', card.cardId, exp);
+    }
+  }
+
+  // Rest all non-staying characters in [firstPlayer, secondPlayer] order
+  for (const { seat: s, card } of toRest) {
+    removeCardFromBoard(state, card.uid, 'reserve', s, card.cardId);
+  }
+
+  // Rest Expedition Permanents (Gear) whose attached Expedition advanced at Dusk (Trial by Frost CR)
+  const adv = state.advancedThisDusk;
+  if (adv) {
+    for (const s of [state.firstPlayer, otherSeat(state.firstPlayer)] as Seat[]) {
+      const gearSnap = state.players[s].landmarks.filter(
+        (lm) =>
+          CARD_BY_ID[lm.cardId]?.type === 'EXPEDITION_PERMANENT' &&
+          lm.attachedExpedition &&
+          adv[s][lm.attachedExpedition]
+      );
+      for (const gear of gearSnap) {
+        const dest = gear.statuses.includes('fleeting') ? 'discard' : 'reserve';
+        removeCardFromBoard(state, gear.uid, dest, s, gear.cardId);
       }
     }
   }
@@ -498,7 +565,7 @@ function startNightPhase(state: GameState): void {
 }
 
 function runNightCleanup(state: GameState): void {
-  // AF-R14: Check Reserve limit & Landmark limit for First Player, then Second Player
+  // AF-R14: Check Reserve limit & Landmark limit (true Landmarks only, not Gear) for First Player, then Second Player
   const order: Seat[] = [state.firstPlayer, otherSeat(state.firstPlayer)];
   for (const s of order) {
     const p = state.players[s];
@@ -509,7 +576,8 @@ function runNightCleanup(state: GameState): void {
       // Waiting on NIGHT_KEEP action (kind: 'reserve')
       return;
     }
-    if (p.landmarks.length > 2) {
+    const trueLandmarks = p.landmarks.filter((c) => CARD_BY_ID[c.cardId]?.type === 'LANDMARK');
+    if (trueLandmarks.length > 2) {
       state.activeSeat = s;
       // Waiting on NIGHT_KEEP action (kind: 'landmarks')
       return;
@@ -607,7 +675,9 @@ function finishAfternoonTurn(state: GameState, seatJustActed: Seat): void {
 }
 
 function handleEngineHook(state: GameState, frame: ContinuationFrame): void {
-  if (frame.op === 'ENGINE_START_NIGHT') {
+  if (frame.op === 'ENGINE_DUSK_PROGRESS') {
+    runDuskProgress(state);
+  } else if (frame.op === 'ENGINE_START_NIGHT') {
     startNightPhase(state);
   } else if (frame.op === 'ENGINE_NIGHT_CLEANUP') {
     runNightCleanup(state);
@@ -681,6 +751,7 @@ export function legalActions(state: GameState): Action[] {
       }
     } else {
       const lo = Math.max(1, pd.min);
+      const ready = countReadyMana(state, pd.seat);
       for (let k = lo; k <= Math.min(pd.max, ids.length); k++) {
         for (const comb of combinations(ids, k, 24)) {
           if (pd.maxTotalHandCost !== undefined) {
@@ -691,6 +762,7 @@ export function legalActions(state: GameState): Action[] {
             }
             if (sum > pd.maxTotalHandCost) continue;
           }
+          if (totalChoiceToughTax(state, pd.seat, comb) > ready) continue;
           out.push({ type: 'ANSWER_CHOICE', seat: pd.seat, choiceIds: comb });
         }
       }
@@ -735,9 +807,10 @@ export function legalActions(state: GameState): Action[] {
         25
       ).map((keepUids) => ({ type: 'NIGHT_KEEP', seat, kind: 'reserve', keepUids }));
     }
-    if (p.landmarks.length > 2) {
+    const trueLandmarks = p.landmarks.filter((c) => CARD_BY_ID[c.cardId]?.type === 'LANDMARK');
+    if (trueLandmarks.length > 2) {
       return combinations(
-        p.landmarks.map((c) => c.uid),
+        trueLandmarks.map((c) => c.uid),
         2,
         20
       ).map((keepUids) => ({ type: 'NIGHT_KEEP', seat, kind: 'landmarks', keepUids }));
@@ -883,6 +956,10 @@ export function apply(prevState: GameState, action: Action): ApplyResult {
         return { ok: false, state: prevState, error: `Total Hand Cost exceeds ${pd.maxTotalHandCost}.` };
       }
     }
+    const taxTotal = totalChoiceToughTax(state, pd.seat, action.choiceIds);
+    if (taxTotal > countReadyMana(state, pd.seat)) {
+      return { ok: false, state: prevState, error: `Combined Tough tax (${taxTotal} Mana) exceeds ready Mana.` };
+    }
     state.actionCount++;
     resolvePendingAnswer(state, action.choiceIds);
     drainEngine(state);
@@ -980,6 +1057,7 @@ export function apply(prevState: GameState, action: Action): ApplyResult {
         if (getCardEffect(c.cardId).exemptFromReserveLimit || keepSet.has(c.uid)) {
           nextReserve.push(c);
         } else {
+          c.boosts = 0;
           c.exhausted = false;
           p.discard.push(c);
           discarded++;
@@ -1002,19 +1080,26 @@ export function apply(prevState: GameState, action: Action): ApplyResult {
         return { ok: false, state: prevState, error: 'Must keep exactly 2 Permanents.' };
       }
       const nextLms: CardInstance[] = [];
+      let keptLandmarks = 0;
       let discarded = 0;
       for (const c of p.landmarks) {
-        if (keepSet.has(c.uid)) {
+        const isTrueLandmark = CARD_BY_ID[c.cardId]?.type === 'LANDMARK';
+        if (!isTrueLandmark) {
+          // Expedition Permanents (Gear) do not count toward the 2-Landmark limit
           nextLms.push(c);
+        } else if (keepSet.has(c.uid)) {
+          nextLms.push(c);
+          keptLandmarks++;
         } else {
           c.counters = 0;
+          c.boosts = 0;
           c.exhausted = false;
           c.attachedExpedition = undefined;
           p.discard.push(c);
           discarded++;
         }
       }
-      if (nextLms.length !== 2) return { ok: false, state: prevState, error: 'Invalid Landmark keep UIDs.' };
+      if (keptLandmarks !== 2) return { ok: false, state: prevState, error: 'Invalid Landmark keep UIDs.' };
       p.landmarks = nextLms;
       emitLog(state, {
         seat: action.seat,
@@ -1173,6 +1258,7 @@ export function apply(prevState: GameState, action: Action): ApplyResult {
     const spec = getCardEffect(card.cardId);
     if (!spec.supportEcho) return { ok: false, state: prevState, error: 'Card has no Support ability.' };
     p.reserve.splice(idx, 1);
+    card.boosts = 0;
     p.discard.push(card);
     notifyReserveLeftAfternoon(state, seat);
     state.actionCount++;
@@ -1184,11 +1270,7 @@ export function apply(prevState: GameState, action: Action): ApplyResult {
       sourceCardId: card.cardId,
       sourceZone: 'reserve',
     });
-    const isAfterYou = spec.supportEcho.some((op) => op.op === 'AFTER_YOU');
     queueOps(state, spec.supportEcho, seat, card.uid, card.cardId);
-    if (isAfterYou) {
-      state.continuations.push({ op: 'ENGINE_FINISH_AFTERNOON_TURN', seat });
-    }
     drainEngine(state);
     return { ok: true, state };
   }
@@ -1228,6 +1310,7 @@ export function apply(prevState: GameState, action: Action): ApplyResult {
       const rIdx = p.reserve.findIndex((c) => c.uid === action.discardReserveForDiscountUid && c.uid !== card.uid);
       if (rIdx < 0) return { ok: false, state: prevState, error: 'Discount Reserve card not found.' };
       const [disc] = p.reserve.splice(rIdx, 1);
+      disc.boosts = 0;
       disc.exhausted = false;
       p.discard.push(disc);
       notifyReserveLeftAfternoon(state, seat);
@@ -1349,6 +1432,10 @@ export function apply(prevState: GameState, action: Action): ApplyResult {
 
     if (def.type === 'LANDMARK' || def.type === 'EXPEDITION_PERMANENT') {
       played.exhausted = false;
+      played.statuses = [];
+      if (def.type === 'EXPEDITION_PERMANENT' && action.from === 'reserve') {
+        played.statuses.push('fleeting');
+      }
       played.attachedExpedition = def.type === 'EXPEDITION_PERMANENT' ? exp : undefined;
       p.landmarks.push(played);
 
@@ -1416,6 +1503,8 @@ export function apply(prevState: GameState, action: Action): ApplyResult {
 /** Hidden-information projection for a given seat (Rule / Dead of Winter + Weiss Forge M3.5 lesson) */
 export function view(state: GameState, seat: Seat): GameState {
   const v = cloneState(state);
+  v.seed = 0;
+  v.rngState = 0;
   const opp = otherSeat(seat);
 
   // Mask opponent hand cards & both decks & both mana orbs (face-down)

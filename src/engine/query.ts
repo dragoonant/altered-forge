@@ -72,9 +72,6 @@ export function effectiveStats(
   _seat: Seat,
   card: CardInstance
 ): { forest: number; mountain: number; water: number } {
-  if (card.statuses.includes('asleep')) {
-    return { forest: 0, mountain: 0, water: 0 };
-  }
   const def = CARD_BY_ID[card.cardId];
   if (!def) return { forest: 0, mountain: 0, water: 0 };
   const b = card.boosts;
@@ -133,21 +130,30 @@ export function isExpeditionBehindOrTied(state: GameState, seat: Seat, exp: Expe
 }
 
 export function effectiveRegionTerrains(state: GameState, seat: Seat, exp: ExpeditionKind): Terrain[] {
-  if (state.inArena) return ['forest', 'mountain', 'water'];
-  // Check global Kraken override: "All regions are {O} and lose their other terrains."
+  // Check global Kraken override first (even in Tiebreaker Arena): "All regions are {O} and lose their other terrains."
   for (const s of [0, 1] as Seat[]) {
     if (allBoardChars(state, s).some(({ card }) => getCardEffect(card.cardId).allRegionsWaterOnly)) {
       return ['water'];
     }
   }
+  if (state.inArena) return ['forest', 'mountain', 'water'];
   const pos = expeditionPosition(state, seat, exp);
   const slot = state.regions[pos];
   const base = new Set<Terrain>(slot ? slot.terrains : ['forest', 'mountain', 'water']);
-  // Check Persephone (character in this exp) or Magic Beans (expedition permanent in this exp)
-  const p = state.players[seat];
-  const hasForestAdd =
-    p.expeditions[exp].some((c) => getCardEffect(c.cardId).allRegionsForestAdd) ||
-    p.landmarks.some((c) => c.attachedExpedition === exp && getCardEffect(c.cardId).allRegionsForestAdd);
+  // Check Persephone (character) or Magic Beans (expedition permanent) in ANY expedition currently at this region pos
+  let hasForestAdd = false;
+  for (const s of [0, 1] as Seat[]) {
+    const p = state.players[s];
+    for (const e of ['hero', 'companion'] as ExpeditionKind[]) {
+      if (expeditionPosition(state, s, e) !== pos) continue;
+      if (
+        p.expeditions[e].some((c) => getCardEffect(c.cardId).allRegionsForestAdd) ||
+        p.landmarks.some((c) => c.attachedExpedition === e && getCardEffect(c.cardId).allRegionsForestAdd)
+      ) {
+        hasForestAdd = true;
+      }
+    }
+  }
   if (hasForestAdd) base.add('forest');
   return [...base];
 }
@@ -203,6 +209,7 @@ export function rawExpeditionStats(
     ...p.expeditions[other].filter((c) => isGigantic(c)),
   ];
   for (const c of contributors) {
+    if (c.statuses.includes('asleep')) continue;
     const st = effectiveStats(state, seat, c);
     forest += st.forest;
     mountain += st.mountain;
@@ -238,6 +245,7 @@ export function arenaTotals(state: GameState, seat: Seat): { forest: number; mou
   let mountain = 0;
   let water = 0;
   for (const { card } of allBoardChars(state, seat)) {
+    if (card.statuses.includes('asleep')) continue;
     const st = effectiveStats(state, seat, card);
     forest += st.forest;
     mountain += st.mountain;
@@ -266,15 +274,31 @@ export function canPlayExhaustedFromReserve(state: GameState, seat: Seat): boole
 export function toughTax(state: GameState, casterSeat: Seat, targetSeat: Seat, targetCard: CardInstance): number {
   if (casterSeat === targetSeat) return 0;
   let tax = getCardEffect(targetCard.cardId).tough ?? 0;
-  // The Spindle, Muna Bastion: Characters you control are [Tough 2]
+  // The Spindle, Muna Bastion: Characters you control are [Tough 2] — additive per Altered CR 7.4.6
   const def = CARD_BY_ID[targetCard.cardId];
   if (def && (def.type === 'CHARACTER' || def.type === 'TOKEN')) {
     for (const lm of state.players[targetSeat].landmarks) {
       const ct = getCardEffect(lm.cardId).charactersTough;
-      if (ct) tax = Math.max(tax, ct); // Tough X does not stack in Altered CR (highest applies) or wait: CR 7.4.6 Tough is additive? Let's make additive per Altered CR 7.4.6!
+      if (ct) tax += ct;
     }
   }
   return tax;
+}
+
+export function totalChoiceToughTax(state: GameState, casterSeat: Seat, choiceIds: string[]): number {
+  let sum = 0;
+  for (const id of choiceIds) {
+    const fc = findBoardChar(state, id);
+    if (fc) {
+      sum += toughTax(state, casterSeat, fc.seat, fc.card);
+      continue;
+    }
+    const fl = findLandmark(state, id);
+    if (fl) {
+      sum += toughTax(state, casterSeat, fl.seat, fl.card);
+    }
+  }
+  return sum;
 }
 
 export function effectiveCost(
@@ -355,8 +379,8 @@ export function whyNot(
   const cost = effectiveCost(state, seat, card, from, useScout, false);
   const ready = countReadyMana(state, seat);
   if (cost > ready) {
-    // Check optional Reserve discard discount (Paint Prison)
-    if (spec.optionalReserveDiscardDiscount && p.reserve.length > 0) {
+    // Check optional Reserve discard discount (Paint Prison) — must discard a *different* card in Reserve
+    if (spec.optionalReserveDiscardDiscount && p.reserve.some((r) => r.uid !== card.uid)) {
       const discCost = effectiveCost(state, seat, card, from, useScout, true);
       if (discCost <= ready) return null;
     }

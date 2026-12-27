@@ -7,8 +7,74 @@ export interface AudioManifest {
 }
 
 export const AUDIO_MANIFEST: AudioManifest = {
-  sfx: {},
-  music: {},
+  "sfx": {
+    "play_card": [
+      "./audio/sfx/play_card-1.mp3?v=6911cef1",
+      "./audio/sfx/play_card-2.mp3?v=3d7f3c7a",
+      "./audio/sfx/play_card-3.mp3?v=7595e2ac"
+    ],
+    "draw": [
+      "./audio/sfx/draw-1.mp3?v=94f0e360",
+      "./audio/sfx/draw-2.mp3?v=b9c0a2fe",
+      "./audio/sfx/draw-3.mp3?v=f8ccfa41"
+    ],
+    "mana": [
+      "./audio/sfx/mana-1.mp3?v=e51b53c6",
+      "./audio/sfx/mana-2.mp3?v=136141f3"
+    ],
+    "boost": [
+      "./audio/sfx/boost-1.mp3?v=a04cc9a2",
+      "./audio/sfx/boost-2.mp3?v=84587143",
+      "./audio/sfx/boost-3.mp3?v=f20e95dc"
+    ],
+    "status": [
+      "./audio/sfx/status-1.mp3?v=a444b0bd",
+      "./audio/sfx/status-2.mp3?v=6650c6ca"
+    ],
+    "token": [
+      "./audio/sfx/token-1.mp3?v=e5e87277",
+      "./audio/sfx/token-2.mp3?v=9cdf6d79"
+    ],
+    "sabotage": [
+      "./audio/sfx/sabotage-1.mp3?v=4eb34719",
+      "./audio/sfx/sabotage-2.mp3?v=f37af795"
+    ],
+    "resupply": [
+      "./audio/sfx/resupply-1.mp3?v=e4845ab7",
+      "./audio/sfx/resupply-2.mp3?v=8c332502"
+    ],
+    "dice": [
+      "./audio/sfx/dice-1.mp3?v=de2f09aa",
+      "./audio/sfx/dice-2.mp3?v=86d6948e"
+    ],
+    "advance": [
+      "./audio/sfx/advance-1.mp3?v=8df1aba3",
+      "./audio/sfx/advance-2.mp3?v=83b84d59"
+    ],
+    "tumult": [
+      "./audio/sfx/tumult-1.mp3?v=df9c5cb5",
+      "./audio/sfx/tumult-2.mp3?v=b3e25155"
+    ],
+    "hero": [
+      "./audio/sfx/hero-1.mp3?v=4df2087f",
+      "./audio/sfx/hero-2.mp3?v=f07368c0"
+    ],
+    "support": [
+      "./audio/sfx/support-1.mp3?v=065eab69",
+      "./audio/sfx/support-2.mp3?v=e1a45e58"
+    ],
+    "pass": [
+      "./audio/sfx/pass-1.mp3?v=0267ec67",
+      "./audio/sfx/pass-2.mp3?v=a692fa22"
+    ]
+  },
+  "music": {
+    "title": "./audio/music/title.mp3?v=e9227e61",
+    "battle": "./audio/music/battle.mp3?v=d2448f1b",
+    "tense": "./audio/music/tense.mp3?v=301fcc1f",
+    "victory": "./audio/music/victory.mp3?v=1a31bbb7",
+    "defeat": "./audio/music/defeat.mp3?v=e30136b4"
+  }
 };
 
 export type MusicTrack = 'title' | 'battle' | 'tense' | 'victory' | 'defeat';

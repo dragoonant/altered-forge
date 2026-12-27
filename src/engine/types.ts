@@ -129,6 +129,7 @@ export interface ChoiceOption {
   seat?: Seat;
   expedition?: ExpeditionKind;
   zone?: string;
+  tax?: number;
 }
 
 export interface PendingDecision {
@@ -243,6 +244,8 @@ export interface GameState {
   setupDone: [boolean, boolean];
   /** Tracks whether last Dusk advance happened due to forest/etc. */
   duskDoneForDay: boolean;
+  /** Tracks which expeditions advanced during the current Day's Dusk (for Gear Rest) */
+  advancedThisDusk?: { 0: { hero: boolean; companion: boolean }; 1: { hero: boolean; companion: boolean } };
 }
 
 export type Action =

@@ -6,9 +6,12 @@ import { apply, createGame, makeTrace, view } from '../engine';
 import type { Action, DeckDef, GameSetup, GameState, LogEntry, Seat } from '../engine/types';
 import { BattleArena } from './BattleArena';
 import { CardZoom, type ZoomTarget } from './CardZoom';
+import { CupScreen, type CupRunState } from './CupScreen';
+import { DeckBuilder } from './DeckBuilder';
 import { DeckPicker } from './DeckPicker';
 import {
   clearSave,
+  CUP_KEY,
   loadCustomDecks,
   loadDojoProgress,
   loadPrefs,
@@ -22,6 +25,7 @@ import {
   type UserPrefs,
 } from './storage';
 import { TitleScreen } from './TitleScreen';
+import { TutorialDojoScreen } from './TutorialDojoScreen';
 
 type Screen = 'title' | 'picker' | 'battle' | 'dojo' | 'builder' | 'cup';
 
@@ -44,6 +48,15 @@ export const App: React.FC = () => {
   const [matchActions, setMatchActions] = useState<Action[]>([]);
   const [difficulty, setDifficulty] = useState<AiDifficulty>(() => loadPrefs().difficulty);
   const [fxBusy, setFxBusy] = useState(false);
+  const [inCupMatch, setInCupMatch] = useState(false);
+  const [cup, setCup] = useState<CupRunState | null>(() => {
+    try {
+      const raw = localStorage.getItem(CUP_KEY);
+      return raw ? (JSON.parse(raw) as CupRunState) : null;
+    } catch {
+      return null;
+    }
+  });
 
   const [zoomTarget, setZoomTarget] = useState<ZoomTarget | null>(null);
   const workerRef = useRef<Worker | null>(null);
@@ -286,14 +299,61 @@ export const App: React.FC = () => {
     audio.playForLogType(entry.type);
   }, []);
 
-  // Placeholder helper hooks for M7 screens (replaced with full Dojo, Builder, Cup in M7)
+  const saveCupState = (next: CupRunState | null) => {
+    setCup(next);
+    try {
+      if (next) localStorage.setItem(CUP_KEY, JSON.stringify(next));
+      else localStorage.removeItem(CUP_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Update Cup bracket when a Cup match finishes
+  useEffect(() => {
+    if (!inCupMatch || !cup || !gameState || gameState.winner === null) return;
+    if (gameState.winner === 0) {
+      if (cup.round < 3) {
+        saveCupState({ ...cup, round: (cup.round + 1) as 1 | 2 | 3 });
+      } else {
+        saveCupState({ ...cup, status: 'won' });
+      }
+    } else {
+      saveCupState({ ...cup, status: 'lost' });
+    }
+    setInCupMatch(false);
+  }, [inCupMatch, cup, gameState]);
+
+  const handleStartCup = (deck: DeckDef, diff: AiDifficulty) => {
+    const foes = DECKS.filter((d) => d.faction !== deck.faction);
+    const r1 = foes.find((d) => d.category === 'starter') ?? DECKS[1];
+    const r2 = foes.find((d) => d.category === 'meta' && d.faction !== r1.faction) ?? DECKS[7];
+    const r3 = foes.find((d) => d.category === 'meta' && d.faction !== r1.faction && d.faction !== r2.faction) ?? DECKS[13];
+    const next: CupRunState = {
+      playerDeckId: deck.id,
+      difficulty: diff,
+      round: 1,
+      opponentIds: [r1.id, r2.id, r3.id],
+      status: 'active',
+    };
+    saveCupState(next);
+  };
+
+  const handleLaunchCupRound = () => {
+    if (!cup || cup.status !== 'active') return;
+    const allDecks = [...DECKS, ...customDecks];
+    const d0 = allDecks.find((d) => d.id === cup.playerDeckId) ?? DECKS[0];
+    const d1 = DECK_BY_ID[cup.opponentIds[cup.round - 1]] ?? DECKS[1];
+    setDifficulty(cup.difficulty);
+    setInCupMatch(true);
+    startMatch(d0, d1);
+  };
+
   const markDone = (id: string) => setDojoProgress(markDojoLessonDone(id));
   const saveDecks = (next: DeckDef[]) => {
     setCustomDecks(next);
     saveCustomDecks(next);
   };
-  void markDone;
-  void saveDecks;
 
   return (
     <div className="af-root">
@@ -323,7 +383,10 @@ export const App: React.FC = () => {
             setDifficulty(d);
             updatePrefs({ difficulty: d });
           }}
-          onStartMatch={(d0, d1) => startMatch(d0, d1)}
+          onStartMatch={(d0, d1) => {
+            setInCupMatch(false);
+            startMatch(d0, d1);
+          }}
           onBack={() => setScreen('title')}
           onShowZoom={showZoom}
           onHideZoom={hideZoom}
@@ -339,7 +402,7 @@ export const App: React.FC = () => {
           onDispatch={dispatchAction}
           onExitToTitle={() => {
             setZoomTarget(null);
-            setScreen('title');
+            setScreen(cup && cup.status === 'active' && gameState.winner !== null ? 'cup' : 'title');
           }}
           onShowZoom={showZoom}
           onHideZoom={hideZoom}
@@ -350,18 +413,39 @@ export const App: React.FC = () => {
         />
       )}
 
-      {(screen === 'dojo' || screen === 'builder' || screen === 'cup') && (
-        <div className="af-screen af-placeholder-screen">
-          <div className="af-modal">
-            <h2 className="af-modal-title">
-              {screen === 'dojo' ? 'Tutorial Dojo' : screen === 'builder' ? 'Deck Builder' : 'Rediscovery Cup'}
-            </h2>
-            <p className="af-modal-sub">Loading module in Milestone M7.</p>
-            <button type="button" className="af-btn af-btn--gold" onClick={() => setScreen('title')}>
-              ← Back to Atlas Menu
-            </button>
-          </div>
-        </div>
+      {screen === 'dojo' && (
+        <TutorialDojoScreen
+          progress={dojoProgress}
+          fxSpeed={prefs.fxSpeed}
+          onMarkDone={markDone}
+          onBack={() => setScreen('title')}
+          onShowZoom={showZoom}
+          onHideZoom={hideZoom}
+          onClearTransientZoom={clearTransientZoom}
+          onPlaySfx={handlePlaySfx}
+        />
+      )}
+
+      {screen === 'builder' && (
+        <DeckBuilder
+          customDecks={customDecks}
+          onSaveDecks={saveDecks}
+          onBack={() => setScreen('title')}
+          onShowZoom={showZoom}
+          onHideZoom={hideZoom}
+        />
+      )}
+
+      {screen === 'cup' && (
+        <CupScreen
+          cup={cup}
+          customDecks={customDecks}
+          difficulty={difficulty}
+          onStartCup={handleStartCup}
+          onLaunchRound={handleLaunchCupRound}
+          onAbandonCup={() => saveCupState(null)}
+          onBack={() => setScreen('title')}
+        />
       )}
 
       <CardZoom target={zoomTarget} onDismiss={dismissZoom} />

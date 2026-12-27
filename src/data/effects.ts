@@ -521,6 +521,7 @@ export const CARD_EFFECTS: Record<string, CardEffectSpec> = {
 };
 
 export function getCardEffect(cardId: string): CardEffectSpec {
+  if (cardId === 'HIDDEN') return VANILLA;
   const spec = CARD_EFFECTS[cardId];
   if (!spec) throw new Error(`Missing effect spec for cardId: ${cardId}`);
   return spec;

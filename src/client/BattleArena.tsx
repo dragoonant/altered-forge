@@ -4,6 +4,7 @@ import { CARD_BY_ID } from '../data/cards.generated';
 import { getCardEffect } from '../data/effects';
 import { legalActions, query } from '../engine';
 import type { Action, CardInstance, ExpeditionKind, GameState, LogEntry, Seat } from '../engine/types';
+import type { TutorialHighlight } from '../dojo/tutorialScenarios';
 import { BattleFxLayer } from './BattleFxLayer';
 import { CardBack } from './CardBack';
 import { CardFace } from './CardFace';
@@ -25,6 +26,7 @@ interface BattleArenaProps {
   onPlaySfx: (entry: LogEntry) => void;
   onExportBugReport: () => void;
   tutorialBanner?: React.ReactNode;
+  tutorialHighlight?: TutorialHighlight;
 }
 
 interface DragState {
@@ -58,6 +60,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   onPlaySfx,
   onExportBugReport,
   tutorialBanner,
+  tutorialHighlight,
 }) => {
   const [drag, setDrag] = useState<DragState | null>(null);
   const [logOpen, setLogOpen] = useState(false);
@@ -127,12 +130,13 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         setHandGap(8);
         return;
       }
-      const cardW = w < 640 ? 68 : 90;
+      const firstCard = el.querySelector('.af-card') as HTMLElement | null;
+      const cardW = firstCard?.offsetWidth || (w < 640 ? 74 : 98);
       const needed = count * cardW + (count - 1) * 8;
       if (needed <= w - 8) {
         setHandGap(8);
       } else {
-        const overlap = Math.max(-44, Math.floor((w - 8 - count * cardW) / (count - 1)));
+        const overlap = Math.max(-Math.floor(cardW * 0.42), Math.floor((w - 8 - count * cardW) / (count - 1)));
         setHandGap(overlap);
       }
     };
@@ -306,7 +310,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
   const hasScoutInHand = p0.hand.some((c) => getCardEffect(c.cardId).scoutCost !== undefined);
 
   return (
-    <div className="af-arena" data-testid="battle-arena">
+    <div
+      className={`af-arena ${state.inArena ? 'af-arena--tiebreaker' : ''} ${isMyAfternoon ? 'af-arena--my-turn' : ''}`}
+      data-testid="battle-arena"
+    >
       {/* Rule 39: Real <img> playmat backdrop (never CSS var relative URL) */}
       <img src={ART_MANIFEST.playmat} alt="" className="af-playmat-img" draggable={false} aria-hidden="true" />
       <div className="af-playmat-vignette" aria-hidden="true" />
@@ -319,15 +326,16 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           <button type="button" className="af-btn af-btn--tiny af-btn--ghost" onClick={onExitToTitle}>
             ← Menu
           </button>
-          <div className="af-pile-row">
-            <button type="button" className="af-pile-btn" data-fx-anchor="deck-1" onClick={() => openDeckViewer(1)}>
-              <CardBack compact />
-              <span className="af-pile-count">{p1.deck.length}</span>
-              <span className="af-pile-lbl">FOE DECK</span>
+          <div className="af-pile-row af-pile-row--top">
+            <button type="button" className="af-pile-chip" data-fx-anchor="deck-1" onClick={() => openDeckViewer(1)}>
+              <span className="af-pile-chip-icon">🂠</span>
+              <span className="af-pile-chip-val">{p1.deck.length}</span>
+              <span className="af-pile-chip-lbl">FOE DECK</span>
             </button>
-            <button type="button" className="af-pile-btn" data-fx-anchor="discard-1" onClick={() => openDiscardViewer(1)}>
-              <span className="af-pile-disc-box">{p1.discard.length}</span>
-              <span className="af-pile-lbl">FOE DISC</span>
+            <button type="button" className="af-pile-chip" data-fx-anchor="discard-1" onClick={() => openDiscardViewer(1)}>
+              <span className="af-pile-chip-icon">✦</span>
+              <span className="af-pile-chip-val">{p1.discard.length}</span>
+              <span className="af-pile-chip-lbl">FOE DISC</span>
             </button>
           </div>
         </div>
@@ -469,7 +477,10 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
                       </span>
                     ))
                   ) : (
-                    <span className="af-region-mystery">✦ TUMULT</span>
+                    <span className="af-region-mystery">
+                      <span className="af-region-mystery-star">✦</span>
+                      <span className="af-region-mystery-word"> TUMULT</span>
+                    </span>
                   )}
                 </div>
                 <div className="af-region-name">{r.revealed ? r.name : 'Unexplored'}</div>
@@ -485,7 +496,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
         {/* Player Expeditions Row (Drop targets for Characters & Expedition Permanents!) */}
         <div className="af-exp-row af-exp-row--you">
           <section
-            className={`af-exp-lane af-exp-lane--you ${drag && dragNeedsExp ? 'af-exp-lane--drop-ready' : ''}`}
+            className={`af-exp-lane af-exp-lane--you ${drag && dragNeedsExp ? 'af-exp-lane--drop-ready' : ''} ${tutorialHighlight === 'exp-hero' ? 'af-tut-highlight' : ''}`}
             data-drop-zone={drag ? (dragNeedsExp ? 'exp-hero' : 'spell-cast') : undefined}
             data-fx-anchor="exp-0-hero"
           >
@@ -509,7 +520,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           </section>
 
           <section
-            className={`af-exp-lane af-exp-lane--you ${drag && dragNeedsExp ? 'af-exp-lane--drop-ready' : ''}`}
+            className={`af-exp-lane af-exp-lane--you ${drag && dragNeedsExp ? 'af-exp-lane--drop-ready' : ''} ${tutorialHighlight === 'exp-companion' ? 'af-tut-highlight' : ''}`}
             data-drop-zone={drag ? (dragNeedsExp ? 'exp-companion' : 'spell-cast') : undefined}
             data-fx-anchor="exp-0-companion"
           >
@@ -557,7 +568,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           </div>
         </div>
 
-        <div className="af-tray-group af-tray-group--reserve" data-fx-anchor="reserve-0">
+        <div className={`af-tray-group af-tray-group--reserve ${tutorialHighlight === 'reserve' ? 'af-tut-highlight' : ''}`} data-fx-anchor="reserve-0">
           <button type="button" className="af-tray-label-btn" onClick={() => openReserveViewer(0)}>
             YOUR RESERVE ({p0.reserve.length}/{query.reserveLimit(state, 0)})
           </button>
@@ -660,7 +671,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
           </div>
         </div>
 
-        <div className="af-hand-tray" ref={handTrayRef} data-fx-anchor="hand-0">
+        <div className={`af-hand-tray ${tutorialHighlight === 'hand' ? 'af-tut-highlight' : ''}`} ref={handTrayRef} data-fx-anchor="hand-0">
           {p0.hand.map((c, idx) => {
             const spec = getCardEffect(c.cardId);
             const useS = Boolean(scoutToggle && spec.scoutCost !== undefined);
@@ -715,7 +726,7 @@ export const BattleArena: React.FC<BattleArenaProps> = ({
             )}
             <button
               type="button"
-              className="af-btn af-btn--gold af-pass-btn"
+              className={`af-btn af-btn--gold af-pass-btn ${tutorialHighlight === 'pass' ? 'af-tut-highlight' : ''}`}
               disabled={!canPass}
               onClick={() => onDispatch({ type: 'PASS_TURN', seat: 0 })}
               data-testid="pass-turn-btn"

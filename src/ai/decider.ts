@@ -50,11 +50,12 @@ export function evaluateState(state: GameState, seat: Seat): number {
       if (oppTot.willAdvance) score -= 245;
 
       // Diminishing marginal value of stats in active terrains (don't waste 5 mana to win a lane by 14!)
+      const alreadyWinning = myTot.willAdvance;
       for (const t of myTot.activeTerrains) {
         const diff = myTot[t] - oppTot[t];
-        if (diff > 0) score += 22 + Math.min(diff, 4) * 9;
-        else if (diff === 0 && myTot[t] > 0) score += 10;
-        else score += Math.max(diff, -5) * 8;
+        if (diff > 0) score += (alreadyWinning ? 16 : 24) + Math.min(diff, 3) * (alreadyWinning ? 5 : 9);
+        else if (diff === 0 && myTot[t] > 0) score += 12;
+        else score += Math.max(diff, -5) * 9;
       }
       // Also value contesting opponent's active terrains
       for (const t of oppTot.activeTerrains) {
@@ -65,24 +66,26 @@ export function evaluateState(state: GameState, seat: Seat): number {
     }
   }
 
-  // 3. Persistent board value: Anchored / Eternal / Asleep bodies & Landmarks
+  // 3. Persistent board value: deployed stats + Anchored / Eternal / Asleep bodies & Landmarks
   for (const { card } of query.allBoardChars(state, seat)) {
     const def = CARD_BY_ID[card.cardId];
     if (!def) continue;
     const avgStat = (def.forest + def.mountain + def.water) / 3 + card.boosts;
-    if (card.statuses.includes('anchored')) score += 45 + avgStat * 8;
-    if (card.statuses.includes('asleep')) score += 28 + avgStat * 6;
-    if (getCardEffect(card.cardId).eternal) score += 75 + avgStat * 10;
+    score += 14 + avgStat * 5;
+    if (card.statuses.includes('anchored')) score += 52 + avgStat * 9;
+    if (card.statuses.includes('asleep')) score += 24 + avgStat * 5;
+    if (getCardEffect(card.cardId).eternal) score += 85 + avgStat * 11;
     // Non-fleeting, non-token characters will rest into Reserve (future card value!)
-    if (!card.isToken && !card.statuses.includes('fleeting')) score += 28;
+    if (!card.isToken && !card.statuses.includes('fleeting')) score += 32;
   }
   for (const { card } of query.allBoardChars(state, opp)) {
     const def = CARD_BY_ID[card.cardId];
     if (!def) continue;
     const avgStat = (def.forest + def.mountain + def.water) / 3 + card.boosts;
-    if (card.statuses.includes('anchored')) score -= 45 + avgStat * 8;
-    if (getCardEffect(card.cardId).eternal) score -= 75 + avgStat * 10;
-    if (!card.isToken && !card.statuses.includes('fleeting')) score -= 22;
+    score -= 14 + avgStat * 5;
+    if (card.statuses.includes('anchored')) score -= 52 + avgStat * 9;
+    if (getCardEffect(card.cardId).eternal) score -= 85 + avgStat * 11;
+    if (!card.isToken && !card.statuses.includes('fleeting')) score -= 26;
   }
 
   // Landmarks value
@@ -105,7 +108,7 @@ export function evaluateState(state: GameState, seat: Seat): number {
   score += manaVal(p.mana.length) - manaVal(o.mana.length);
   // Slight bonus for remaining ready mana during Afternoon (flexibility / Tough defense)
   if (state.phase === 'AFTERNOON') {
-    score += query.countReadyMana(state, seat) * 7;
+    score += query.countReadyMana(state, seat) * 4;
   }
 
   // Hero counter progress (Treyst Scrap / Auraq Performance)
@@ -180,25 +183,41 @@ function scoreAfterCandidate(state: GameState, seat: Seat, action: Action, diffi
     val += lowPlayables * 45 - highKept * 35;
   }
 
-  // Hard AI: 2-ply opponent reply lookahead during Afternoon!
+  // Hard AI: same-horizon 2-ply tactical lookahead (accounts for opponent's visible Reserve/Hero/Landmark reply + own follow-up tempo)
   if (difficulty === 'hard' && state.phase === 'AFTERNOON' && next.phase === 'AFTERNOON' && next.winner === null && !next.pending) {
     const opp = query.otherSeat(seat);
+    let afterOpp = next;
     if (next.activeSeat === opp) {
-      const oppActs = legalActions(next);
-      // Sample up to 10 diverse opponent actions evenly (never front-truncate)
-      const stride = Math.max(1, Math.floor(oppActs.length / 10));
-      let worstForMe = val;
-      let checked = 0;
-      for (let i = 0; i < oppActs.length && checked < 10; i += stride) {
-        const oa = oppActs[i];
-        const or = apply(next, oa);
+      const oppActs = legalActions(next).filter((a) => a.type !== 'PASS_TURN');
+      let worstForMe = evaluateState(next, seat);
+      let worstState = next;
+      const stride = Math.max(1, Math.floor(oppActs.length / 8));
+      for (let i = 0; i < oppActs.length; i += stride) {
+        const or = apply(next, oppActs[i]);
         if (!or.ok) continue;
-        checked++;
         const sc = evaluateState(or.state, seat);
-        if (sc < worstForMe) worstForMe = sc;
+        if (sc < worstForMe) {
+          worstForMe = sc;
+          worstState = or.state;
+        }
       }
-      val = val * 0.45 + worstForMe * 0.55;
+      afterOpp = worstState;
     }
+
+    // Check our best follow-up play if we still have ready mana after opponent's reply (or if opponent passed)!
+    const followState = afterOpp.activeSeat === seat ? afterOpp : (next.activeSeat === seat ? next : null);
+    let bestFollowUp = evaluateState(afterOpp, seat);
+    if (followState && followState.phase === 'AFTERNOON' && !followState.pending && query.countReadyMana(followState, seat) >= 1) {
+      const followActs = legalActions(followState).filter((a) => a.type !== 'PASS_TURN');
+      const fStride = Math.max(1, Math.floor(followActs.length / 8));
+      for (let i = 0; i < followActs.length; i += fStride) {
+        const fr = apply(followState, followActs[i]);
+        if (!fr.ok) continue;
+        const sc = evaluateState(fr.state, seat);
+        if (sc > bestFollowUp) bestFollowUp = sc;
+      }
+    }
+    val = val * 0.65 + bestFollowUp * 0.35;
   }
 
   return val;
@@ -216,12 +235,12 @@ export function chooseAiAction(
   }
   if (actions.length === 1) return actions[0];
 
-  // Easy AI: mix of heuristic (55%) and random non-pass play (45%)
+  // Easy AI: 70% random non-pass play, 30% 1-ply heuristic (friendly entry rung for new players)
   let rng = ((state.rngState ^ (state.actionCount * 2654435761) ^ seedHint) >>> 0) || 1;
   if (difficulty === 'easy') {
     let r: number;
     [r, rng] = nextRand(rng);
-    if (r < 0.45) {
+    if (r < 0.7) {
       const nonPass = actions.filter((a) => a.type !== 'PASS_TURN');
       const pool = nonPass.length > 0 ? nonPass : actions;
       let r2: number;
@@ -231,7 +250,7 @@ export function chooseAiAction(
   }
 
   // Even-stride sampling if action list is very large
-  const cap = difficulty === 'hard' ? 28 : 22;
+  const cap = difficulty === 'hard' ? 30 : 22;
   let candidates = actions;
   if (actions.length > cap) {
     const sampled: Action[] = [];
@@ -244,13 +263,31 @@ export function chooseAiAction(
     candidates = sampled;
   }
 
-  // Score every non-pass candidate vs Pass baseline (KB §4: pass is fallback, not windfall!)
+  // Score every non-pass candidate vs same-horizon do-nothing baseline (KB §4: pass is fallback!)
   const passAction = candidates.find((a) => a.type === 'PASS_TURN');
   const nonPass = candidates.filter((a) => a.type !== 'PASS_TURN');
 
   if (state.phase === 'AFTERNOON' && passAction && nonPass.length > 0) {
-    // Baseline: current board state score (NOT the Morning draw windfall after passing!)
-    const baseline = evaluateState(state, seat);
+    // Same-horizon do-nothing baseline: current board state (with same opponent visible reply for Hard!)
+    let baseline = evaluateState(state, seat);
+    if (difficulty === 'hard') {
+      const opp = query.otherSeat(seat);
+      const passRes = apply(state, passAction);
+      if (passRes.ok && passRes.state.phase === 'AFTERNOON' && passRes.state.activeSeat === opp) {
+        const oppActs = legalActions(passRes.state).filter((a) => a.type !== 'PASS_TURN');
+        let worstPass = baseline;
+        const stride = Math.max(1, Math.floor(oppActs.length / 8));
+        for (let i = 0; i < oppActs.length; i += stride) {
+          const or = apply(passRes.state, oppActs[i]);
+          if (or.ok) {
+            const sc = evaluateState(or.state, seat);
+            if (sc < worstPass) worstPass = sc;
+          }
+        }
+        baseline = baseline * 0.65 + worstPass * 0.35;
+      }
+    }
+
     let bestAct: Action | null = null;
     let bestScore = -Infinity;
 
@@ -266,8 +303,8 @@ export function chooseAiAction(
       }
     }
 
-    // Only pass if no action improves upon or stays within small tempo margin of baseline
-    if (bestAct && bestScore >= baseline - 8) {
+    // Only pass if no action improves upon or stays within small tempo margin of same-horizon baseline
+    if (bestAct && bestScore >= baseline - 12) {
       return bestAct;
     }
     return passAction;
