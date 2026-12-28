@@ -49,10 +49,14 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
     () =>
       CARDS.filter((c) => {
         if (c.faction !== faction || c.type === 'HERO' || c.type === 'TOKEN') return false;
-        if (typeFilter !== 'ALL' && c.type !== typeFilter) return false;
+        if (typeFilter === 'UNIQUE') {
+          if (c.rarity !== 'UNIQUE') return false;
+        } else if (typeFilter !== 'ALL' && c.type !== typeFilter) {
+          return false;
+        }
         if (search && !c.name.toLowerCase().includes(search.toLowerCase())) return false;
         return true;
-      }).sort((a, b) => a.handCost - b.handCost || a.name.localeCompare(b.name)),
+      }).sort((a, b) => (a.rarity === 'UNIQUE' ? -1 : b.rarity === 'UNIQUE' ? 1 : 0) || a.handCost - b.handCost || a.name.localeCompare(b.name)),
     [faction, typeFilter, search]
   );
 
@@ -95,6 +99,7 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
       const cur = prev[cardId] ?? 0;
       const next = Math.max(0, cur + delta);
       if (delta > 0) {
+        if (def.rarity === 'UNIQUE' && cur >= 1) return prev;
         // Check <= 3 per name across rarities
         let nameTotal = 0;
         for (const [k, v] of Object.entries(prev)) {
@@ -196,14 +201,20 @@ export const DeckBuilder: React.FC<DeckBuilderProps> = ({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
-              {(['ALL', 'CHARACTER', 'SPELL', 'LANDMARK', 'EXPEDITION_PERMANENT'] as const).map((t) => (
+              {(['ALL', 'UNIQUE', 'CHARACTER', 'SPELL', 'LANDMARK', 'EXPEDITION_PERMANENT'] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
                   className={`af-chip ${typeFilter === t ? 'af-chip--active' : ''}`}
                   onClick={() => setTypeFilter(t)}
                 >
-                  {t === 'ALL' ? 'All' : t === 'EXPEDITION_PERMANENT' ? 'Gear' : t[0] + t.slice(1).toLowerCase()}
+                  {t === 'ALL'
+                    ? 'All'
+                    : t === 'UNIQUE'
+                      ? '★ Unique'
+                      : t === 'EXPEDITION_PERMANENT'
+                        ? 'Gear'
+                        : t[0] + t.slice(1).toLowerCase()}
                 </button>
               ))}
             </div>

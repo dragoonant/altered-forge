@@ -614,7 +614,26 @@ export function onCharacterJoinedExpedition(
   }
 }
 
-export function rollDie(state: GameState, seat: Seat, sourceCardId?: string): number {
+function describeOpsShort(ops: EffectOp[]): string {
+  if (!ops || ops.length === 0) return 'No effect';
+  const o = ops[0];
+  switch (o.op) {
+    case 'RESUPPLY':
+      return o.exhausted ? 'Exhausted Resupply' : 'Resupply';
+    case 'SABOTAGE':
+      return 'Sabotage';
+    case 'DRAW':
+      return `Draw ${o.count}`;
+    case 'BOOST_SELF':
+      return `+${o.amount} Boost${o.amount > 1 ? 's' : ''}`;
+    case 'SELF_STATUS':
+      return o.status[0].toUpperCase() + o.status.slice(1);
+    default:
+      return o.op.replace(/_/g, ' ').toLowerCase();
+  }
+}
+
+export function rollDicePool(state: GameState, seat: Seat, sourceCardId?: string): number[] {
   const p = state.players[seat];
   const extraCount = p.landmarks.filter((lm) => getCardEffect(lm.cardId).extraDieKeepBest).length;
   const rolls: number[] = [];
@@ -623,33 +642,38 @@ export function rollDie(state: GameState, seat: Seat, sourceCardId?: string): nu
     [r, state.rngState] = randInt(state.rngState, 6);
     rolls.push(r + 1);
   }
-  const final = Math.max(...rolls);
-  if (extraCount > 0) {
-    emitLog(state, {
-      seat,
-      type: 'DIE_ROLL',
-      headline: `Die Roll: ${final} (Ouroboros: ${rolls.join(', ')})`,
-      detail: `Rolled ${rolls.join(', ')} via The Ouroboros (${extraCount} extra), keeping ${final}.`,
-      sourceCardId,
-      value: final,
-    });
-  } else {
-    emitLog(state, {
-      seat,
-      type: 'DIE_ROLL',
-      headline: `Die Roll: ${final}`,
-      detail: `Player ${seat + 1} rolled a ${final}.`,
-      sourceCardId,
-      value: final,
-    });
-  }
-
   // Trigger Lakshmi & Kadigiran Mage-Dancer (LY R2): When you roll one or more dice — I gain 1 boost
   for (const { card, exp } of allBoardChars(state, seat)) {
     const spec = getCardEffect(card.cardId);
     if (spec.onFriendlyDieRoll) {
       addBoosts(state, seat, card, 1, card.cardId, exp);
     }
+  }
+  if (rolls.length === 1) {
+    emitLog(state, {
+      seat,
+      type: 'DIE_ROLL',
+      headline: `Die Roll: ${rolls[0]}`,
+      detail: `Player ${seat + 1} rolled a ${rolls[0]}.`,
+      sourceCardId,
+      value: rolls[0],
+    });
+  }
+  return rolls;
+}
+
+export function rollDie(state: GameState, seat: Seat, sourceCardId?: string): number {
+  const rolls = rollDicePool(state, seat, sourceCardId);
+  const final = Math.max(...rolls);
+  if (rolls.length > 1) {
+    emitLog(state, {
+      seat,
+      type: 'DIE_ROLL',
+      headline: `Die Roll: ${final} (Ouroboros: ${rolls.join(', ')})`,
+      detail: `Rolled ${rolls.join(', ')} via The Ouroboros, keeping ${final}.`,
+      sourceCardId,
+      value: final,
+    });
   }
   return final;
 }
@@ -2196,8 +2220,49 @@ function executeEffectOp(
       return;
     }
     case 'DIE_ROLL_BRANCH': {
-      const roll = rollDie(state, seat, sourceCardId);
-      const branch = roll >= effectOp.threshold ? effectOp.highOps : effectOp.lowOps;
+      const rolls = rollDicePool(state, seat, sourceCardId);
+      const highRoll = rolls.find((r) => r >= effectOp.threshold);
+      const lowRoll = rolls.find((r) => r < effectOp.threshold);
+      if (rolls.length > 1 && highRoll !== undefined && lowRoll !== undefined) {
+        // The Ouroboros lets the player choose WHICH rolled die outcome to keep!
+        setPending(state, {
+          id: `ouro-die-${state.nextLogId}`,
+          seat,
+          kind: 'DIE_DROP',
+          title: `${srcName} + The Ouroboros — Choose Die Roll`,
+          prompt: `You rolled [${rolls.join(', ')}]. Choose which die result to keep (ignoring the other roll):`,
+          sourceCardId,
+          sourceUid,
+          min: 1,
+          max: 1,
+          confirmLabel: 'Keep Selected Roll',
+          options: [
+            { id: 'high', label: `Keep ${highRoll} (${effectOp.threshold}+): ${describeOpsShort(effectOp.highOps)}` },
+            { id: 'low', label: `Keep ${lowRoll} (1–${effectOp.threshold - 1}): ${describeOpsShort(effectOp.lowOps)}` },
+          ],
+          resume: {
+            op: 'RESOLVE_OUROBOROS_BRANCH',
+            seat,
+            sourceUid,
+            sourceCardId,
+            expedition,
+            data: { rolls, highRoll, lowRoll, highOps: effectOp.highOps, lowOps: effectOp.lowOps },
+          },
+        });
+        return;
+      }
+      const chosen = Math.max(...rolls);
+      if (rolls.length > 1) {
+        emitLog(state, {
+          seat,
+          type: 'DIE_ROLL',
+          headline: `Die Roll: ${chosen} (Ouroboros: ${rolls.join(', ')})`,
+          detail: `Rolled ${rolls.join(', ')} via The Ouroboros (same outcome), keeping ${chosen}.`,
+          sourceCardId,
+          value: chosen,
+        });
+      }
+      const branch = chosen >= effectOp.threshold ? effectOp.highOps : effectOp.lowOps;
       queueOps(state, branch, seat, sourceUid, sourceCardId, expedition);
       return;
     }
@@ -2821,13 +2886,117 @@ export function resolvePendingAnswer(state: GameState, choiceIds: string[]): voi
       createToken(state, targetOwner, 'mana_moth', targetExp, 1, resume.sourceCardId);
       break;
     }
+    case 'RESOLVE_FEN_EXPAND': {
+      p.expandedThisMorning = true;
+      if (choiceIds[0] === 'yes') {
+        if (p.deck.length === 0 && p.discard.length > 0) {
+          const recycled = p.discard.map((c) => refreshHiddenUid(state, c));
+          p.discard = [];
+          [p.deck, state.rngState] = shuffleDeterministic(recycled, state.rngState);
+        }
+        const top = p.deck.shift();
+        if (top) {
+          p.mana.push({ ...refreshHiddenUid(state, top), exhausted: false });
+          emitLog(state, {
+            seat,
+            type: 'EXPAND_MANA',
+            headline: `Fen Morning: Top of Deck → Ready Mana Orb (${p.mana.length})`,
+            detail: `Fen & Crowbar added the top card of Player ${seat + 1}'s deck as a ready Mana Orb.`,
+            sourceCardId: p.hero.cardId,
+            targetSeat: seat,
+            targetZone: 'mana',
+          });
+        }
+      } else {
+        emitLog(state, {
+          seat,
+          type: 'EXPAND_MANA',
+          headline: `Fen Skipped Morning Expand (${p.mana.length} Mana)`,
+          detail: `Player ${seat + 1} kept top of deck (${p.mana.length} Mana Orbs).`,
+          sourceCardId: p.hero.cardId,
+        });
+      }
+      break;
+    }
+    case 'RESOLVE_OUROBOROS_BRANCH': {
+      const pick = choiceIds[0];
+      const rolls = (resume.data?.rolls as number[]) ?? [];
+      const val = pick === 'low' ? Number(resume.data?.lowRoll ?? 1) : Number(resume.data?.highRoll ?? 6);
+      const ops = (pick === 'low' ? resume.data?.lowOps : resume.data?.highOps) as EffectOp[];
+      emitLog(state, {
+        seat,
+        type: 'DIE_ROLL',
+        headline: `Ouroboros Kept ${val} (from ${rolls.join(', ')})`,
+        detail: `Player ${seat + 1} chose ${val} (${describeOpsShort(ops)}).`,
+        sourceCardId: resume.sourceCardId,
+        value: val,
+      });
+      queueOps(state, ops, seat, resume.sourceUid, resume.sourceCardId, resume.expedition);
+      break;
+    }
+    case 'RESOLVE_OUROBOROS_NEVENKA': {
+      const targetUid = String(resume.data?.targetUid ?? '');
+      const rolls = (resume.data?.rolls as number[]) ?? [];
+      const val = Number(choiceIds[0] ?? Math.max(...rolls));
+      emitLog(state, {
+        seat,
+        type: 'DIE_ROLL',
+        headline: `Nevenka + Ouroboros Kept ${val} (from ${rolls.join(', ')})`,
+        detail: `Player ${seat + 1} chose die roll ${val}.`,
+        sourceCardId: p.hero.cardId,
+        value: val,
+      });
+      const found = findBoardChar(state, targetUid);
+      if (!found) break;
+      if (val >= 6) addStatus(state, found.seat, found.card, 'anchored', p.hero.cardId, found.exp);
+      else if (val >= 2) addBoosts(state, found.seat, found.card, 1, p.hero.cardId, found.exp);
+      else removeCardFromBoard(state, found.card.uid, 'reserve', seat, p.hero.cardId);
+      break;
+    }
     case 'RESOLVE_NEVENKA_HERO': {
       const uid = choiceIds[0];
       if (!uid) break;
       const found = findBoardChar(state, uid);
       if (!found) break;
       p.hero.exhausted = true;
-      const roll = rollDie(state, seat, p.hero.cardId);
+      const rolls = rollDicePool(state, seat, p.hero.cardId);
+      const bucket = (r: number) => (r >= 6 ? 'anchor' : r >= 2 ? 'boost' : 'reserve');
+      const byBucket = new Map<string, number>();
+      for (const r of rolls) {
+        const b = bucket(r);
+        if (!byBucket.has(b)) byBucket.set(b, r);
+      }
+      if (rolls.length > 1 && byBucket.size > 1) {
+        const opts: ChoiceOption[] = [];
+        if (byBucket.has('anchor')) opts.push({ id: String(byBucket.get('anchor')), label: `Keep ${byBucket.get('anchor')} (6+): Gain Anchored` });
+        if (byBucket.has('boost')) opts.push({ id: String(byBucket.get('boost')), label: `Keep ${byBucket.get('boost')} (2–5): Gain +1 Boost` });
+        if (byBucket.has('reserve')) opts.push({ id: String(byBucket.get('reserve')), label: `Keep ${byBucket.get('reserve')} (1): Send to Reserve` });
+        setPending(state, {
+          id: `nevenka-ouro-${state.nextLogId}`,
+          seat,
+          kind: 'DIE_DROP',
+          title: 'Nevenka + The Ouroboros — Choose Die Roll',
+          prompt: `You rolled [${rolls.join(', ')}] targeting ${cardName(found.card.cardId)}. Choose which roll to keep:`,
+          sourceCardId: p.hero.cardId,
+          min: 1,
+          max: 1,
+          confirmLabel: 'Keep Selected Roll',
+          options: opts,
+          resume: { op: 'RESOLVE_OUROBOROS_NEVENKA', seat, sourceCardId: p.hero.cardId, data: { targetUid: found.card.uid, rolls } },
+        });
+        break;
+      }
+      const roll = Math.max(...rolls);
+      if (rolls.length > 1) {
+        emitLog(state, {
+          seat,
+          type: 'DIE_ROLL',
+          headline: `Die Roll: ${roll} (Ouroboros: ${rolls.join(', ')})`,
+          detail: `Rolled ${rolls.join(', ')} via The Ouroboros, keeping ${roll}.`,
+          sourceCardId: p.hero.cardId,
+          value: roll,
+        });
+      }
       if (roll >= 6) {
         addStatus(state, found.seat, found.card, 'anchored', p.hero.cardId, found.exp);
       } else if (roll >= 2) {

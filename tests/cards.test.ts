@@ -180,9 +180,9 @@ describe('Signature Mechanics & Full 246-Card Playability Sweep', () => {
     expect(query.effectiveRegionTerrains(s, 1, 'companion')).toEqual(['water']);
   });
 
-  it('Every non-Hero, non-Token card in the 270-card pool plays cleanly from Hand through apply()', () => {
+  it('Every non-Hero, non-Token card in the 276-card pool plays cleanly from Hand through apply()', () => {
     const playableCards = CARDS.filter((c) => c.type !== 'HERO' && c.type !== 'TOKEN');
-    expect(playableCards.length).toBe(246);
+    expect(playableCards.length).toBe(252);
 
     for (const def of playableCards) {
       let s = setupCleanAfternoon('starter-ax-sierra', 'starter-br-kojo', 100);

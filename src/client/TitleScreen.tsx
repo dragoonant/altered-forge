@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ART_MANIFEST } from '../data/artManifest';
 import type { FxSpeed, SaveEnvelope, UserPrefs } from './storage';
+import { TITLE_VIDEOS } from './titleVideos';
 
 interface TitleScreenProps {
   save: SaveEnvelope | null;
@@ -32,9 +33,34 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onOpenCup,
   onUpdatePrefs,
 }) => {
+  const [clipIdx, setClipIdx] = useState(0);
+
+  useEffect(() => {
+    if (TITLE_VIDEOS.length <= 1) return;
+    const iv = window.setInterval(() => {
+      setClipIdx((prev) => (prev + 1) % TITLE_VIDEOS.length);
+    }, 9000);
+    return () => window.clearInterval(iv);
+  }, []);
+
   return (
     <div className="af-screen af-title-screen" data-testid="title-screen">
       <img src={ART_MANIFEST.playmat} alt="" className="af-screen-bg" draggable={false} aria-hidden="true" />
+      {TITLE_VIDEOS.length > 0 && (
+        <div className="af-title-video-layer" aria-hidden="true">
+          {TITLE_VIDEOS.map((vid, idx) => (
+            <video
+              key={vid.id}
+              src={vid.src}
+              autoPlay
+              loop
+              muted
+              playsInline
+              className={`af-title-video ${idx === clipIdx ? 'is-active' : ''}`}
+            />
+          ))}
+        </div>
+      )}
       <div className="af-screen-scrim" aria-hidden="true" />
 
       <div className="af-title-inner">

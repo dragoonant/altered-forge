@@ -518,6 +518,40 @@ export const CARD_EFFECTS: Record<string, CardEffectSpec> = {
   ALT_BISE_B_YZ_54_C: { scoutCost: 4, onHand: [{ op: 'SEND_TARGET_CHAR_TO_RESERVE', optional: true }] },
   ALT_BISE_B_YZ_59_R1: { scoutCost: 2, onHand: [{ op: 'CREATE_TOKEN', token: 'mana_moth', where: 'target' }] },
   ALT_BISE_B_YZ_60_C: { fleeting: true, onSpell: [{ op: 'METAMORPHOSIS' }] },
+
+  // ==================== SHOWCASE UNIQUE CARDS (1 PER FACTION) ====================
+  ALT_CORE_B_AX_10_U_001: {
+    onPlay: [{ op: 'RESUPPLY' }],
+    onReserve: [{ op: 'HAND_TO_RESERVE', optional: true, drawIfDone: true }],
+  },
+  ALT_CORE_B_BR_21_U_001: {
+    tough: 2,
+    seasoned: true,
+    onReserve: [{ op: 'BOOST_SELF', amount: 2 }],
+  },
+  ALT_CORE_B_LY_12_U_001: {
+    onHand: [{ op: 'RESUPPLY' }],
+    onReserve: [
+      {
+        op: 'DIE_ROLL_BRANCH',
+        threshold: 4,
+        highOps: [{ op: 'BOOST_SELF', amount: 2 }],
+        lowOps: [{ op: 'BOOST_SELF', amount: 1 }],
+      },
+    ],
+  },
+  ALT_CORE_B_MU_14_U_001: {
+    onPlay: [{ op: 'SELF_STATUS', status: 'anchored' }],
+    onHand: [{ op: 'BOOST_TARGET_CHAR', amount: 1 }],
+  },
+  ALT_CORE_B_OR_16_U_001: {
+    onPlay: [{ op: 'CREATE_TOKEN', token: 'recruit', where: 'same' }],
+    onLeave: [{ op: 'CREATE_TOKEN', token: 'recruit', where: 'both' }],
+  },
+  ALT_CORE_B_YZ_11_U_001: {
+    onHand: [{ op: 'DRAW', count: 1 }],
+    onReserve: [{ op: 'SABOTAGE' }],
+  },
 };
 
 export function getCardEffect(cardId: string): CardEffectSpec {

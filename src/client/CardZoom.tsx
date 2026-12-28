@@ -86,7 +86,10 @@ export const CardZoom: React.FC<CardZoomProps> = ({ target, onDismiss }) => {
       style={{ left, top, width: totalW }}
       onClick={target.pinned ? onDismiss : undefined}
     >
-      <div className="af-zoom-card" style={{ width: cardW, borderColor: fMeta.color }}>
+      <div
+        className={`af-zoom-card ${def.rarity === 'UNIQUE' ? 'af-zoom-card--unique' : ''}`}
+        style={{ width: cardW, borderColor: def.rarity === 'UNIQUE' ? '#fde047' : fMeta.color }}
+      >
         <div className="af-zoom-head" style={{ background: `linear-gradient(135deg, ${fMeta.color}44, #21170f)` }}>
           <div className="af-zoom-costs">
             {def.type !== 'HERO' && def.type !== 'TOKEN' && (

@@ -294,31 +294,12 @@ function startMorningPhase(state: GameState): void {
     p.turnMods = [];
   }
 
-  // Draw phase (Fen & Crowbar Day 2+: draw 1, put top card of deck into Mana instead of hand expand)
+  // Draw phase (Fen & Crowbar Day 2+: draw 1, then optional top-of-deck -> Mana Orb during Morning Expand!)
   for (const s of [state.firstPlayer, otherSeat(state.firstPlayer)] as Seat[]) {
     const p = state.players[s];
     const isFen = getCardEffect(p.hero.cardId).heroTag === 'fen' && state.day >= 2;
     if (isFen) {
       drawCards(state, s, 1, p.hero.cardId, true);
-      if (p.deck.length === 0 && p.discard.length > 0) {
-        const recycled = p.discard.map((c) => refreshHiddenUid(state, c));
-        p.discard = [];
-        [p.deck, state.rngState] = shuffleDeterministic(recycled, state.rngState);
-      }
-      const top = p.deck.shift();
-      if (top) {
-        p.mana.push({ ...refreshHiddenUid(state, top), exhausted: false });
-        emitLog(state, {
-          seat: s,
-          type: 'EXPAND_MANA',
-          headline: 'Fen Morning: Top of Deck → Ready Mana Orb',
-          detail: `Fen & Crowbar added the top card of Player ${s + 1}'s deck directly as a ready Mana Orb.`,
-          sourceCardId: p.hero.cardId,
-          targetSeat: s,
-          targetZone: 'mana',
-        });
-      }
-      p.expandedThisMorning = true;
     } else {
       drawCards(state, s, 2, undefined, true);
     }
@@ -332,9 +313,36 @@ function startMorningPhase(state: GameState): void {
 function advanceMorningExpand(state: GameState): void {
   const order: Seat[] = [state.firstPlayer, otherSeat(state.firstPlayer)];
   for (const s of order) {
-    if (!state.players[s].expandedThisMorning) {
-      if (state.players[s].hand.length === 0) {
-        state.players[s].expandedThisMorning = true;
+    const p = state.players[s];
+    if (!p.expandedThisMorning) {
+      const isFen = getCardEffect(p.hero.cardId).heroTag === 'fen' && state.day >= 2;
+      if (isFen) {
+        if (p.deck.length === 0 && p.discard.length === 0) {
+          p.expandedThisMorning = true;
+          continue;
+        }
+        state.activeSeat = s;
+        state.pending = {
+          id: `fen-expand-${state.day}-${s}-${state.nextLogId}`,
+          seat: s,
+          kind: 'YES_NO',
+          title: 'Fen & Crowbar — Morning Expand?',
+          prompt: `Put the top card of your deck into your Mana Zone as a ready Mana Orb? (Currently ${p.mana.length} Orbs)`,
+          sourceCardId: p.hero.cardId,
+          min: 1,
+          max: 1,
+          confirmLabel: 'Confirm',
+          options: [
+            { id: 'yes', label: `Expand Top of Deck → Ready Mana Orb (${p.mana.length + 1} Mana)` },
+            { id: 'no', label: `Skip Expand (Stay at ${p.mana.length} Mana)` },
+          ],
+          resume: { op: 'RESOLVE_FEN_EXPAND', seat: s, sourceCardId: p.hero.cardId },
+        };
+        state.continuations.push({ op: 'ENGINE_ADVANCE_MORNING_EXPAND', seat: state.firstPlayer });
+        return;
+      }
+      if (p.hand.length === 0) {
+        p.expandedThisMorning = true;
         continue;
       }
       state.activeSeat = s;
@@ -490,7 +498,73 @@ function runDuskProgress(state: GameState): void {
     state.continuations.push({ op: 'RIN_FOREST_DRAW', seat: s, sourceCardId: state.players[s].hero.cardId });
   }
 
+  // CR 4.2.4.c: Check Victory / Tiebreaker Arena immediately at the end of Dusk (before Night Rest & Cleanup!)
+  state.continuations.push({ op: 'ENGINE_DUSK_VICTORY_CHECK', seat: state.firstPlayer });
   state.continuations.push({ op: 'ENGINE_START_NIGHT', seat: state.firstPlayer });
+}
+
+function checkConvergenceVictoryOrArena(state: GameState): boolean {
+  if (state.inArena) return false;
+  const p0Met = state.players[0].heroPos >= state.players[0].companionPos;
+  const p1Met = state.players[1].heroPos >= state.players[1].companionPos;
+  if (p0Met && !p1Met) {
+    state.winner = 0;
+    state.phase = 'GAME_OVER';
+    state.winReason = 'Hero and Companion Expeditions converged!';
+    emitLog(state, { seat: 0, type: 'GAME_OVER', headline: 'Player 1 Wins!', detail: state.winReason });
+    state.continuations = [];
+    return true;
+  }
+  if (p1Met && !p0Met) {
+    state.winner = 1;
+    state.phase = 'GAME_OVER';
+    state.winReason = 'Hero and Companion Expeditions converged!';
+    emitLog(state, { seat: 1, type: 'GAME_OVER', headline: 'Player 2 Wins!', detail: state.winReason });
+    state.continuations = [];
+    return true;
+  }
+  if (p0Met && p1Met) {
+    const cross0 = state.players[0].heroPos + (7 - state.players[0].companionPos);
+    const cross1 = state.players[1].heroPos + (7 - state.players[1].companionPos);
+    if (cross0 > cross1) {
+      state.winner = 0;
+      state.phase = 'GAME_OVER';
+      state.winReason = `Both converged on Day ${state.day} — P1 crossed more regions (${cross0} vs ${cross1})!`;
+      emitLog(state, { seat: 0, type: 'GAME_OVER', headline: 'Player 1 Wins!', detail: state.winReason });
+      state.continuations = [];
+      return true;
+    }
+    if (cross1 > cross0) {
+      state.winner = 1;
+      state.phase = 'GAME_OVER';
+      state.winReason = `Both converged on Day ${state.day} — P2 crossed more regions (${cross1} vs ${cross0})!`;
+      emitLog(state, { seat: 1, type: 'GAME_OVER', headline: 'Player 2 Wins!', detail: state.winReason });
+      state.continuations = [];
+      return true;
+    }
+    // Enter Tiebreaker Arena (still proceeds into Night Rest & Cleanup before Arena Day begins!)
+    state.inArena = true;
+    state.regions = [
+      {
+        index: 0,
+        tumultCardIndex: null,
+        revealed: true,
+        terrains: ['forest', 'mountain', 'water'],
+        name: 'The Tiebreaker Arena',
+      },
+    ];
+    state.players[0].heroPos = 0;
+    state.players[0].companionPos = 0;
+    state.players[1].heroPos = 0;
+    state.players[1].companionPos = 0;
+    emitLog(state, {
+      seat: state.firstPlayer,
+      type: 'ARENA_START',
+      headline: 'TIEBREAKER — THE ARENA!',
+      detail: 'Both Expeditions converged equally! All regions merge into the Arena — win the majority of Forest, Mountain, and Water at Dusk.',
+    });
+  }
+  return false;
 }
 
 function startNightPhase(state: GameState): void {
@@ -584,65 +658,8 @@ function runNightCleanup(state: GameState): void {
     }
   }
 
-  // AF-R15: Victory & Tiebreaker check
-  if (!state.inArena) {
-    const p0Met = state.players[0].heroPos >= state.players[0].companionPos;
-    const p1Met = state.players[1].heroPos >= state.players[1].companionPos;
-    if (p0Met && !p1Met) {
-      state.winner = 0;
-      state.phase = 'GAME_OVER';
-      state.winReason = 'Hero and Companion Expeditions converged!';
-      emitLog(state, { seat: 0, type: 'GAME_OVER', headline: 'Player 1 Wins!', detail: state.winReason });
-      return;
-    }
-    if (p1Met && !p0Met) {
-      state.winner = 1;
-      state.phase = 'GAME_OVER';
-      state.winReason = 'Hero and Companion Expeditions converged!';
-      emitLog(state, { seat: 1, type: 'GAME_OVER', headline: 'Player 2 Wins!', detail: state.winReason });
-      return;
-    }
-    if (p0Met && p1Met) {
-      // Compare total regions crossed; if tied, enter Tiebreaker Arena!
-      const cross0 = state.players[0].heroPos + (7 - state.players[0].companionPos);
-      const cross1 = state.players[1].heroPos + (7 - state.players[1].companionPos);
-      if (cross0 > cross1) {
-        state.winner = 0;
-        state.phase = 'GAME_OVER';
-        state.winReason = `Both converged on Day ${state.day} — P1 crossed more regions (${cross0} vs ${cross1})!`;
-        emitLog(state, { seat: 0, type: 'GAME_OVER', headline: 'Player 1 Wins!', detail: state.winReason });
-        return;
-      }
-      if (cross1 > cross0) {
-        state.winner = 1;
-        state.phase = 'GAME_OVER';
-        state.winReason = `Both converged on Day ${state.day} — P2 crossed more regions (${cross1} vs ${cross0})!`;
-        emitLog(state, { seat: 1, type: 'GAME_OVER', headline: 'Player 2 Wins!', detail: state.winReason });
-        return;
-      }
-      // Enter Tiebreaker Arena!
-      state.inArena = true;
-      state.regions = [
-        {
-          index: 0,
-          tumultCardIndex: null,
-          revealed: true,
-          terrains: ['forest', 'mountain', 'water'],
-          name: 'The Tiebreaker Arena',
-        },
-      ];
-      state.players[0].heroPos = 0;
-      state.players[0].companionPos = 0;
-      state.players[1].heroPos = 0;
-      state.players[1].companionPos = 0;
-      emitLog(state, {
-        seat: state.firstPlayer,
-        type: 'ARENA_START',
-        headline: 'TIEBREAKER — THE ARENA!',
-        detail: 'Both Expeditions converged equally! All regions merge into the Arena — win the majority of Forest, Mountain, and Water at Dusk.',
-      });
-    }
-  }
+  // Also re-check victory in case any post-Rest effect altered positions (normally resolved at end of Dusk per CR 4.2.4.c)
+  if (checkConvergenceVictoryOrArena(state)) return;
 
   // Safety Day cap (prevents infinite stall in pathological edge states)
   if (state.day >= 30) {
@@ -675,8 +692,12 @@ function finishAfternoonTurn(state: GameState, seatJustActed: Seat): void {
 }
 
 function handleEngineHook(state: GameState, frame: ContinuationFrame): void {
-  if (frame.op === 'ENGINE_DUSK_PROGRESS') {
+  if (frame.op === 'ENGINE_ADVANCE_MORNING_EXPAND') {
+    advanceMorningExpand(state);
+  } else if (frame.op === 'ENGINE_DUSK_PROGRESS') {
     runDuskProgress(state);
+  } else if (frame.op === 'ENGINE_DUSK_VICTORY_CHECK') {
+    checkConvergenceVictoryOrArena(state);
   } else if (frame.op === 'ENGINE_START_NIGHT') {
     startNightPhase(state);
   } else if (frame.op === 'ENGINE_NIGHT_CLEANUP') {

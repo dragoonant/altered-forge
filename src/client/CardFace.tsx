@@ -179,6 +179,7 @@ export const CardFace: React.FC<CardFaceProps> = ({
         dimmed ? 'af-card--dimmed' : '',
         exhausted ? 'af-card--exhausted' : '',
         def.rarity === 'RARE' ? 'af-card--rare' : '',
+        def.rarity === 'UNIQUE' ? 'af-card--unique' : '',
         className,
       ]
         .filter(Boolean)
@@ -214,6 +215,7 @@ export const CardFace: React.FC<CardFaceProps> = ({
 
         {/* Top-right live status / boost / count pills */}
         <div className="af-card-badges">
+          {def.rarity === 'UNIQUE' && size !== 'mini' && <span className="af-mini-badge af-mini-badge--unique">★</span>}
           {countBadge !== undefined && countBadge > 1 && <span className="af-mini-badge af-mini-badge--qty">×{countBadge}</span>}
           {boosts > 0 && <span className="af-mini-badge af-mini-badge--boost">+{boosts}</span>}
           {inst && inst.counters > 0 && <span className="af-mini-badge af-mini-badge--ctr">{inst.counters}</span>}

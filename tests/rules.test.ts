@@ -311,4 +311,70 @@ describe('Altered TCG Core Rules (AF-R01..AF-R25)', () => {
     expect(s.players[1].mana.length).toBe(4);
     expect(s.players[1].reserve.some((c) => c.uid === 'mj2')).toBe(true);
   });
+
+  it('CR 5.0 Optional Extras: End-of-Dusk Victory skips Night Cleanup, Fen Optional Expand, Ouroboros DIE_DROP choice', () => {
+    // 1. End-of-Dusk Victory Check (CR 4.2.4.c): P0 converges at Dusk while holding 4 cards in Reserve -> wins immediately without moot Night Keep!
+    const d0 = DECK_BY_ID['starter-br-kojo'];
+    const d1 = DECK_BY_ID['starter-ax-sierra'];
+    let s = passSetup(createGame({ seed: 303, decks: [d0, d1], firstPlayer: 0 }));
+    s.players[0].heroPos = 3;
+    s.players[0].companionPos = 4; // Kojo Booda 2/2/2 advances Companion 4->3 -> meets Hero immediately at Dusk!
+    s.players[0].reserve.push(s.players[0].deck.pop()!, s.players[0].deck.pop()!, s.players[0].deck.pop()!, s.players[0].deck.pop()!);
+    s = apply(s, { type: 'PASS_TURN', seat: 0 }).state;
+    s = apply(s, { type: 'PASS_TURN', seat: 1 }).state;
+    expect(s.winner).toBe(0);
+    expect(s.phase).toBe('GAME_OVER');
+    expect(s.pending).toBeNull();
+
+    // 2. Fen & Crowbar Day 2+ Morning Expand is optional (allows skipping!)
+    const dFen = DECK_BY_ID['meta-ly-fen'];
+    let sf = passSetup(createGame({ seed: 404, decks: [dFen, d1], firstPlayer: 0 }));
+    sf = apply(sf, { type: 'PASS_TURN', seat: 0 }).state;
+    sf = apply(sf, { type: 'PASS_TURN', seat: 1 }).state;
+    // Day 2 Morning: Seat 1 is First Player -> expands (or skips), then Fen (Seat 0) gets optional RESOLVE_FEN_EXPAND prompt!
+    if (sf.phase === 'MORNING_EXPAND' && sf.activeSeat === 1 && !sf.pending) {
+      sf = apply(sf, { type: 'EXPAND_MANA', seat: 1, uid: null }).state;
+    }
+    expect(sf.pending?.resume.op).toBe('RESOLVE_FEN_EXPAND');
+    const manaBefore = sf.players[0].mana.length;
+    sf = apply(sf, { type: 'ANSWER_CHOICE', seat: 0, choiceIds: ['no'] }).state;
+    expect(sf.players[0].mana.length).toBe(manaBefore);
+    expect(sf.phase).toBe('AFTERNOON');
+
+    // 3. The Ouroboros interactive DIE_DROP choice lets player pick lower die outcome when dice span threshold!
+    let so = passSetup(createGame({ seed: 505, decks: [dFen, d1], firstPlayer: 0 }));
+    // Give P0 6 copies of The Ouroboros (7 dice rolled!) so spanning 1-3 and 4-6 is guaranteed
+    for (let i = 0; i < 6; i++) {
+      so.players[0].landmarks.push({
+        uid: `ouro-${i}`,
+        cardId: 'ALT_CORE_B_LY_30_R1',
+        owner: 0,
+        boosts: 0,
+        statuses: [],
+        exhausted: false,
+        counters: 0,
+      });
+    }
+    so.players[0].hand.push({
+      uid: 'asmo-test',
+      cardId: 'ALT_CORE_B_LY_20_C', // Asmodeus (4+: Anchored, 1-3: +3 boosts!)
+      owner: 0,
+      boosts: 0,
+      statuses: [],
+      exhausted: false,
+      counters: 0,
+    });
+    // Ensure ample ready mana for Asmodeus
+    for (let i = 0; i < 6; i++) {
+      so.players[0].mana.push({ ...so.players[0].deck.pop()!, exhausted: false });
+    }
+    const asmoRes = apply(so, { type: 'PLAY_CARD', seat: 0, uid: 'asmo-test', from: 'hand', expedition: 'hero' });
+    expect(asmoRes.ok).toBe(true);
+    so = asmoRes.state;
+    expect(so.pending?.kind).toBe('DIE_DROP');
+    // Intentionally choose the LOWER die (1-3) for +3 boosts instead of Anchored!
+    so = apply(so, { type: 'ANSWER_CHOICE', seat: 0, choiceIds: ['low'] }).state;
+    const asmo = so.players[0].expeditions.hero.find((c) => c.uid === 'asmo-test');
+    expect(asmo?.boosts).toBe(3);
+  });
 });
