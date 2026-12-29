@@ -90,13 +90,15 @@ export const CardFace: React.FC<CardFaceProps> = ({
   const shownCost = effectiveCost ?? def.handCost;
 
   const handlePointerEnter = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Rule 32: mouse hover zoom ONLY for pointing devices (never synthesized touch mouseenter!)
+    // Rule 32 & 43: mouse hover zoom ONLY for pointing devices, passing cursor coordinates
     if (e.pointerType !== 'mouse') return;
     const rect = e.currentTarget.getBoundingClientRect();
     onShowZoom({
       cardId,
       inst,
       rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      pointerX: e.clientX,
+      pointerY: e.clientY,
       isTouch: false,
     });
   };
@@ -151,6 +153,8 @@ export const CardFace: React.FC<CardFaceProps> = ({
         cardId,
         inst,
         rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+        pointerX: startPos.current?.x,
+        pointerY: startPos.current?.y,
         isTouch: true,
       });
     }, 380);

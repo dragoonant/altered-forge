@@ -8,6 +8,8 @@ export interface ZoomTarget {
   cardId: string;
   inst?: CardInstance;
   rect: { left: number; top: number; width: number; height: number };
+  pointerX?: number;
+  pointerY?: number;
   pinned?: boolean;
   preferLeft?: boolean;
   isTouch?: boolean;
@@ -56,23 +58,79 @@ export const CardZoom: React.FC<CardZoomProps> = ({ target, onDismiss }) => {
   const totalW = cardW + (glossW ? glossW + 10 : 0);
   const estH = isNarrow ? (hasGlossary ? 470 : 370) : 410;
 
+  // Rule 43: ALWAYS place zoomed card AWAY from the mouse cursor or finger so pointer NEVER blocks card text!
   const { rect, preferLeft, isTouch } = target;
-  let left = rect.left + rect.width / 2 - totalW / 2;
-  let top = rect.top + rect.height / 2 - estH / 2;
+  const px = target.pointerX ?? (rect.left + rect.width / 2);
+  const py = target.pointerY ?? (rect.top + rect.height / 2);
+  const pad = 10;
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const rectRight = rect.left + rect.width;
+  const rectBottom = rect.top + rect.height;
+
+  let left = pad;
+  let top = pad;
 
   if (preferLeft) {
-    left = rect.left - totalW - 14;
-    if (left < 10) left = 10;
+    left = Math.min(rect.left - totalW - 16, px - totalW - 24);
+    top = clamp(rect.top + rect.height / 2 - estH / 2, pad, vh - estH - pad);
   } else if (isTouch) {
-    // Offset away from held finger so text is readable (Rule 32)
-    top = rect.top > vh * 0.45 ? rect.top - estH - 14 : rect.top + rect.height + 14;
-  } else if (rect.top > vh * 0.62) {
-    // Hand cards grow upward cleanly
-    top = rect.top - estH + rect.height - 6;
+    const aboveTop = Math.min(rect.top, py - 42) - estH - 14;
+    const belowTop = Math.max(rectBottom, py + 48) + 14;
+    if (aboveTop >= pad) {
+      top = aboveTop;
+      left = clamp(rect.left + rect.width / 2 - totalW / 2, pad, vw - totalW - pad);
+    } else if (belowTop + estH + pad <= vh) {
+      top = belowTop;
+      left = clamp(rect.left + rect.width / 2 - totalW / 2, pad, vw - totalW - pad);
+    } else {
+      left = px < vw / 2 ? vw - totalW - pad : pad;
+      top = clamp(vh / 2 - estH / 2, pad, vh - estH - pad);
+    }
+  } else {
+    const gutter = 22;
+    const rightLeft = Math.max(rectRight + gutter, px + 26);
+    const leftLeft = Math.min(rect.left - gutter, px - 26) - totalW;
+    const aboveTop = Math.min(rect.top - 16, py - 26) - estH;
+    const belowTop = Math.max(rectBottom + 16, py + 26);
+    const centeredTop = clamp(rect.top + rect.height / 2 - estH / 2, pad, vh - estH - pad);
+
+    if (rect.top > vh * 0.65 && aboveTop >= pad) {
+      top = aboveTop;
+      left = clamp(rect.left + rect.width / 2 - totalW / 2, pad, vw - totalW - pad);
+    } else if (px < vw / 2 && rightLeft + totalW + pad <= vw) {
+      left = rightLeft;
+      top = centeredTop;
+    } else if (px >= vw / 2 && leftLeft >= pad) {
+      left = leftLeft;
+      top = centeredTop;
+    } else if (rightLeft + totalW + pad <= vw) {
+      left = rightLeft;
+      top = centeredTop;
+    } else if (leftLeft >= pad) {
+      left = leftLeft;
+      top = centeredTop;
+    } else if (aboveTop >= pad) {
+      top = aboveTop;
+      left = clamp(rect.left + rect.width / 2 - totalW / 2, pad, vw - totalW - pad);
+    } else if (belowTop + estH + pad <= vh) {
+      top = belowTop;
+      left = clamp(rect.left + rect.width / 2 - totalW / 2, pad, vw - totalW - pad);
+    } else {
+      left = px < vw / 2 ? vw - totalW - pad : pad;
+      top = py < vh / 2 ? vh - estH - pad : pad;
+    }
   }
 
-  left = Math.max(10, Math.min(vw - totalW - 10, left));
-  top = Math.max(10, Math.min(vh - estH - 10, top));
+  left = clamp(left, pad, Math.max(pad, vw - totalW - pad));
+  top = clamp(top, pad, Math.max(pad, vh - estH - pad));
+
+  // Hard Rule 43 guarantee: never let pointer fall inside zoom box when viewport has room on opposite side
+  if (!target.pinned && px >= left - 8 && px <= left + totalW + 8 && py >= top - 8 && py <= top + estH + 8) {
+    left = vw - totalW - pad - px > px - pad ? Math.max(pad, vw - totalW - pad) : pad;
+    if (px >= left - 8 && px <= left + totalW + 8 && py >= top - 8 && py <= top + estH + 8) {
+      top = py < vh / 2 ? Math.max(pad, vh - estH - pad) : pad;
+    }
+  }
 
   const boosts = target.inst?.boosts ?? 0;
   const asleep = target.inst?.statuses.includes('asleep') ?? false;
